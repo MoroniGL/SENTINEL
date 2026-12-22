@@ -40,20 +40,27 @@ jobs:
         run: pip install --disable-pip-version-check semgrep==1.190.0
 
       - name: Look for secrets
-        run: semgrep scan --config p/secrets --error --metrics off --sarif --output secrets.sarif
+        run: semgrep scan --config p/secrets --error --metrics off --sarif-output secrets.sarif
 
       - name: Check that a secret under tests/ would be found
-        # Semgrep leaves that folder out by itself; .semgrepignore is there to stop it from doing so. The token is made up.
+        # Semgrep leaves that folder out by itself; .semgrepignore is there to stop it from doing so. These keys are made up on the spot.
         run: |
-          python -c "import secrets; print('TOKEN = %r' % ('ghp_' + secrets.token_hex(18)))" > tests/made_up.py
+          python - > tests/made_up.py <<'END'
+          import secrets, string
+          def some(n, of=string.ascii_letters + string.digits):
+              return "".join(secrets.choice(of) for _ in range(n))
+          print("github_token = %r" % ("ghp_" + some(36)))
+          print("aws_key = %r" % ("AKIA" + some(16, string.ascii_uppercase + "234567")))
+          print("stripe_key = %r" % ("sk_live_" + some(24)))
+          END
           code=0
-          semgrep scan --config p/secrets --error --metrics off || code=$?
+          semgrep scan --config p/secrets --error --metrics off tests/ || code=$?
           rm tests/made_up.py
           test "$code" = 1
 
       - name: Look for dangerous code
         if: ${{ !cancelled() }}
-        run: semgrep scan --config p/security-audit --config p/python --exclude tests --error --metrics off --sarif --output code.sarif
+        run: semgrep scan --config p/security-audit --config p/python --exclude tests --error --metrics off --sarif-output code.sarif
 
       - name: Upload SARIF
         if: always()

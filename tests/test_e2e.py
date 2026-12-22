@@ -283,7 +283,7 @@ class RealClaudeCode(unittest.TestCase):
         with open(os.path.join(SKILL, "assets", "sandbox.example.json"), encoding="utf-8") as fh:
             self.settings(**json.load(fh))
         self.session([bash("bash build.sh"), bash("cat .env"), {"tool": "Write", "input": {"file_path": "ran-7", "content": "x"}}])
-        self.assertEqual(self.ran(), ["ran-6", "ran-7"])
+        self.assertEqual(self.ran(), ["ran-6", "ran-7"], self.last.results())
         self.assertIn("[secret-file]", " ".join(self.last.results()))              # and the gateway still works
 
     def test_the_kill_switch(self):
