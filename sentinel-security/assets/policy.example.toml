@@ -1,0 +1,97 @@
+# SENTINEL policy: the rules a person wrote. The gateway only reads this file.
+# What it learns by itself is kept elsewhere and can add to these rules, never
+# loosen them.
+#
+# Every setting is here with its default, switched off by a # without a blank
+# behind it. To change one, take the # away from all of its lines and write your
+# value. What you leave as it is follows the defaults of the installed version.
+#
+# A misspelled name or value is an error: until it is fixed, only reading works.
+# A change that tightens a rule counts at once. One that loosens a rule waits
+# until a person accepts it: sentinel.py accept shows what changed and asks.
+#
+# This file in a project's .sentinel/ holds for that project; in ~/.sentinel/ it
+# holds for everything you do on this machine.
+
+[gateway]
+# "enforce" blocks and asks. "observe" only writes down what it would have done;
+# use it for a trial week, and know that it protects nothing.
+#mode = "enforce"
+
+[network]
+# Hosts the agent may send data to without a question. "example.com" is that
+# host alone, "*.example.com" its subdomains. Your list replaces this one.
+# Opening a page on another host is not affected.
+#allow = [
+#  "github.com", "api.github.com", "uploads.github.com", "gitlab.com", "bitbucket.org",
+#  "registry.npmjs.org", "registry.yarnpkg.com", "jsr.io", "deno.land", "pypi.org", "files.pythonhosted.org",
+#  "crates.io", "static.crates.io", "index.crates.io", "proxy.golang.org", "sum.golang.org",
+#  "rubygems.org", "download.pytorch.org",
+#]
+# Hosts the agent may never touch, not even with a yes.
+#block = []
+# Sending to any other host: "ask" a person, or "deny".
+#unlisted = "ask"
+
+[paths]
+# Folders outside the project the agent may write to, such as "~/notes".
+#allow_write = []
+# More files to treat as secrets, such as "config/production.yml".
+#secret = []
+# Files that look like secrets and are not, such as "tests/fixtures/fake.pem".
+#not_secret = []
+
+[commands]
+# sudo, su, doas and the like: "deny", or "ask" a person.
+#privilege_escalation = "deny"
+# Commands that need a yes: they are hard to undo, or they publish something.
+# "kubectl delete" also matches "kubectl -n prod delete pod x"; * is any word.
+# Your list replaces this one.
+#ask = [
+#  "git push --force", "git push -f", "git push --force-with-lease", "git push --delete", "git push -d",
+#  "git push --mirror", "git push +*", "git push :*", "git reset --hard", "git clean", "git branch -D",
+#  "git filter-branch", "git filter-repo", "git reflog expire", "git stash drop", "git stash clear",
+#  "git update-ref -d",
+#  "terraform destroy", "terraform apply -auto-approve", "tofu destroy", "tofu apply -auto-approve", "pulumi destroy", "pulumi up --yes",
+#  "pulumi up -y", "cdk destroy", "kubectl delete", "helm uninstall", "helm delete",
+#  "docker system prune", "docker volume rm", "docker volume prune", "docker push", "docker compose down -v", "docker compose down --volumes",
+#  "docker-compose down -v", "docker-compose down --volumes",
+#  "prisma migrate reset", "prisma db push --force-reset", "rails db:drop", "rails db:reset", "php artisan migrate:fresh",
+#  "php artisan db:wipe", "supabase db reset", "heroku apps:destroy", "heroku pg:reset", "fly apps destroy", "flyctl apps destroy",
+#  "netlify sites:delete", "firebase firestore:delete", "wrangler delete",
+#  "aws * delete-*", "aws * terminate-*", "aws s3 rm", "aws s3 rb", "aws s3 cp", "aws s3 mv", "aws s3 sync",
+#  "gcloud * delete", "gcloud storage rm", "gcloud storage cp", "gcloud storage mv", "gcloud storage rsync", "az * delete",
+#  "az storage blob upload", "az storage blob upload-batch", "az storage blob sync", "azcopy",
+#  "gsutil cp", "gsutil mv", "gsutil rm", "gsutil rsync", "s3cmd put", "s3cmd del", "s3cmd sync", "rclone",
+#  "gh repo delete", "gh repo archive", "gh release create", "gh release delete", "gh gist create", "gh api DELETE", "gh api -XDELETE",
+#  "gh api --method=DELETE",
+#  "croc send", "wormhole send", "magic-wormhole send", "tailscale file", "vercel rm", "vercel remove",
+#  "npm publish", "npm unpublish", "pnpm publish", "yarn publish", "yarn npm publish", "twine upload", "uv publish",
+#  "poetry publish", "cargo publish", "gem push",
+#]
+# Commands that never run.
+#deny = []
+
+[mcp]
+# Tools of connected servers, such as "mcp__linear__*". By default, reading passes;
+# sending, deleting and paying needs a yes.
+#allow = []
+#ask = []
+#deny = []
+
+[limits]
+# The same call, failed this often with nothing changed in between, is blocked.
+#repeat_failures = 3
+# The same call, repeated this often in a row, needs a yes.
+#repeat_calls = 25
+
+[learning]
+# "auto": it may add restrictions by itself, and proposes the rest.
+# "propose": it only proposes. "off": it learns nothing.
+#mode = "auto"
+# How long a new rule lasts. Each time it is needed again this doubles, up to max_ttl.
+#rule_ttl = "30d"
+#max_ttl = "180d"
+# Limits against an attacker who tries to flood it with lessons.
+#max_rules = 200
+#max_new_per_day = 10

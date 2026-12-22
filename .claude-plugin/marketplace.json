@@ -1,0 +1,14 @@
+{
+  "name": "sentinel",
+  "owner": {
+    "name": "MoroniGL"
+  },
+  "description": "SENTINEL for Claude Code",
+  "plugins": [
+    {
+      "name": "sentinel",
+      "source": "./",
+      "description": "Checks every tool call before it runs, and learns from the attacks it stops."
+    }
+  ]
+}

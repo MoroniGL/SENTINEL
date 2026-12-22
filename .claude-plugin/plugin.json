@@ -1,0 +1,20 @@
+{
+  "name": "sentinel",
+  "version": "1.1.0",
+  "description": "A gateway that checks every tool call of the agent before it runs, blocks prompt-injection attacks, and learns from the ones it stops.",
+  "author": {
+    "name": "MoroniGL"
+  },
+  "homepage": "https://github.com/MoroniGL/SENTINEL",
+  "repository": "https://github.com/MoroniGL/SENTINEL",
+  "license": "SEE LICENSE IN LICENSE",
+  "keywords": [
+    "security",
+    "prompt-injection",
+    "hooks",
+    "guardrails"
+  ],
+  "skills": [
+    "./sentinel-security"
+  ]
+}

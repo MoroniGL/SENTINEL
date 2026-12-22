@@ -1,0 +1,3 @@
+# Without a file of this name Semgrep leaves out tests/, and a real secret can end up there as well.
+:include .gitignore
+.git/

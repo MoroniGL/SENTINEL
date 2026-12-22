@@ -1,0 +1,81 @@
+name: test
+
+# Unit tests on the oldest and newest supported Python and on macOS, the
+# documentation check, the recorded attacks, and the gateway inside the real
+# Claude Code. The last one talks to a stand-in for the API on this machine:
+# no account, no key, no cost.
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  unit:
+    name: Unit tests and docs (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.11", "3.14"]
+        include:
+          - os: macos-latest
+            python: "3.13"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Documentation check
+        run: python tools/check_docs.py
+
+      - name: Recorded attacks and ordinary work
+        run: python sentinel-security/scripts/sentinel.py score
+
+  claude-code:
+    name: Inside the real Claude Code
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Claude Code and what its sandbox needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends bubblewrap socat
+          npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.355
+          claude --version
+
+      - name: Allow the sandbox to create user namespaces
+        # Ubuntu 24.04 runners restrict them; this machine is thrown away afterwards.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: End-to-end tests
+        run: python -m unittest discover -s tests -p "test_e2e.py" -v

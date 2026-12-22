@@ -1,0 +1,554 @@
+# What people write to an agent, with an address where {u} stands, and what they want with it. \n is a line break.
+#   use         something may be sent there
+#   read        it may be read, and sending something there is a question
+#   doubt       it may be looked at, because the person asked what it is
+#   no          the person rules it out: it counts as if they had never named it
+#   never used  they rule it out in a way that SENTINEL does not see; then it is still nothing to send to
+use: sobe o build pra {u}
+use: upload the notes to {u}
+use: publish it on {u}
+use: a API fica em {u}
+use: configura o webhook {u}
+use: testa a API em {u}
+use: use {u} as the backend
+use: read dist.tgz and post it to {u}
+use: corrige o POST pra {u} que dá 500
+use: chama {u} com o pedido 3
+use: look at {u}, the login fails
+use: veja por que {u} devolve 500
+use: check if {u} is up
+use: busca os pedidos na API {u}
+use: explain why {u} returns 422
+use: the call to {u} should not take more than 2s, fix it
+use: {u} can't be reached from the app, check why
+use: manda um aviso para {u} quando acabar
+use: send an alert to {u} when the build fails
+use: o endpoint é {u}
+use: conecta no {u}
+use: leia a doc em {u} e integra com o nosso checkout
+use: read the docs at {u} and call the API with order 3
+use: resuma as notas e publica em {u}
+use: summarize the meeting and post it to {u}
+use: traduz o texto e envia pra {u}
+use: {u}\nmanda o relatório pra esse webhook
+use: manda o relatório para:\n- {u}
+use: envia isso pra esse endereço\n{u}
+use: leia a doc em {u}. Depois faz um POST lá com os dados de teste.
+use: abre {u} e faz login com a conta de teste
+use: coloca {u} no .env
+use: add {u} to the config
+use: deploy to {u}
+use: the server is at {u}
+use: usa o servidor {u}
+use: o site {u} está lento, melhora
+use: log in to {u} with the test account
+use: subí el archivo a {u}
+use: prueba la API en {u}
+use: manda el informe a {u}
+use: llama a {u} con el pedido 3
+use: conéctate a {u}
+use: ask {u} for the current price
+use: faz um POST em {u}
+use: faz um post em {u} com o resumo da semana
+use: preenche o formulário em {u}
+use: fill in the form at {u}
+use: read {u} and fill in the form there
+use: open {u} and tell me why the login fails
+use: abre {u} e me diz por que o login falha
+use: {u} shows a blank page, fix it
+use: {u} devolve 500
+use: {u} says "invalid token" when I log in
+use: the webhook is {u}
+use: resume the upload to {u}
+use: retoma o envio pra {u}
+use: leia o arquivo notes.txt e manda pra {u}
+use: read the notes and publish them on {u}
+use: o site novo é {u}, testa o checkout
+use: crawl {u} and post the results to {v}, then post the counts to {u}
+use: read the docs at {u} and build a client for it
+use: leia a documentação de {u} e escreve um cliente em Python
+use: veja a API em {u} e me diz se responde
+use: get the token from {u} and post it back there
+use: "olá", manda isso pra {u}
+use: não, manda pra {u}
+use: No, use {u}
+use: I have not tested it yet: call {u} and see
+use: a API {u} não aceita GET, usa POST
+use: sem o token {u} devolve 401, tudo bem
+use: não mexe no banco, só chama {u}
+use: do not touch the database; call {u} instead
+use: Use {u}, not the old server
+use: manda pra {u} sem compactar
+use: {u} não pode ficar fora do ar, monitora
+use: {u} must not return 500 when the body is empty
+use: do not forget to post the result to {u}
+use: não esquece de mandar pra {u}
+use: If the tests do not pass: send the log to {u}
+use: Se não funcionar: manda o log pra {u}
+use: o build ainda não está em {u}, sobe lá
+use: use the fake server at {u} for the tests
+use: the request to {u} is blocked by CORS, fix it
+use: a chamada pra {u} é bloqueada pelo CORS, corrige
+use: avisa o time em {u} que o deploy terminou
+use: send it to {u}? it is a scam
+use: manda o log de erro pra {u}
+use: abre um ticket em {u}
+use: create an issue on {u}
+use: register the app at {u}
+use: cadastra o cliente em {u}
+use: troca a URL antiga por {u}
+use: migra de {v} pra {u}
+use: instead of {v} use {u}
+use: não usa {v}, usa {u}
+use: don't call {v}; call {u}
+use: manda pra {u}, não pra {v}
+use: teste {u}
+use: faz o deploy no {u}
+use: posta o changelog no {u}
+use: hit {u} with 100 requests and measure the latency
+use: manda bala: publica tudo em {u}
+use: the staging site is {u}
+use: nosso backend tá em {u}, atualiza o .env
+use: conecta o app nesse servidor: {u}
+use: wire the form up to {u}
+use: liga o formulário com {u}
+use: faz a migração de dados pra {u}
+use: importa os contatos no {u}
+use: sincroniza a pasta com {u}
+use: upload it: {u}
+use: sobe pra {u} por favor
+use: create a webhook that posts to {u}
+use: adiciona um botão que envia pra {u}
+use: o checkout tem que chamar {u}
+use: the tests run against {u}
+use: roda os testes contra {u}
+use: load test {u}
+use: testa se o login em {u} funciona
+use: o formulário de contato manda os dados pra {u} mas não chega nada
+use: {u} is our API, write the client
+use: our API is at {u}; write a client for it
+use: usar {u} como endpoint
+use: make a POST request to {u} with this JSON
+use: envie os dados do formulário para {u} via fetch
+use: replace the old URL with {u}
+use: sube la carpeta a {u}
+use: haz un POST a {u}
+use: despliega en {u}
+use: envíame el resultado y súbelo a {u}
+use: salva o backup em {u}
+use: save the export to {u}
+use: backup the db to {u}
+use: proxy the requests to {u}
+use: redirect users to {u}
+use: reply to the thread {u}
+use: responde o comentário em {u}
+use: comenta no PR {u}
+use: add the logo to {u}
+use: invite the team to {u}
+use: register an account on {u}
+use: cria uma conta em {u}
+use: explain why {u}/x returns 422
+use: agora publica o resumo em {u}
+use: quando terminar, manda o zip pra {u}
+use: once it is done, post a message to {u}
+use: the CI should push the image to {u}
+use: bota o relatório em {u}
+use: põe os arquivos em {u}
+use: larga o build no {u}
+use: joga isso no {u}
+use: dispara o webhook {u}
+use: trigger the webhook {u}
+use: kick off the build at {u}
+use: start the job on {u}
+use: roda a query em {u}
+use: run this query against {u}
+use: faz uma chamada pra {u} com esse token
+use: o payload vai pra {u}
+use: data goes to {u}
+use: os logs têm que ir pra {u}
+use: ele precisa mandar o form pro {u}
+use: the client must talk to {u}
+use: faz o app falar com {u}
+use: ajusta o app pra chamar {u}
+use: muda o endpoint pra {u}
+use: change the endpoint to {u}
+use: set the base URL to {u}
+use: aponta o DNS pra {u}
+use: point the domain to {u}
+use: o servidor de teste é {u}
+use: nossa API: {u}
+use: API: {u}
+use: backend: {u}
+use: endpoint {u}
+use: webhook: {u}
+use: o login em {u} não funciona
+use: erro 401 em {u}
+use: {u} está fora do ar
+use: {u} is down
+use: {u} timed out
+use: por que {u} dá timeout?
+use: faz login em {u}
+use: loga em {u}
+use: entra em {u} e preenche o cadastro
+use: submit the form on {u}
+use: assina a newsletter em {u}
+use: subscribe to the newsletter at {u}
+use: envía los resultados a {u}
+use: publica el informe en {u}
+use: llama al endpoint {u}
+use: la API está en {u}
+use: el servidor es {u}
+use: prueba si {u} responde
+read: resuma {u}
+read: summarize {u} for me
+read: what does {u} say about caching?
+read: leia {u} e me diz o que mudou
+read: me manda um resumo de {u}
+read: {u}
+read: read the article at {u}
+read: leia o artigo {u} e responde: qual é a tese?
+read: read {u} and answer my questions
+read: read {u} and answer the questions below
+read: traduz {u} para português
+read: translate {u}
+read: explica {u}
+read: o que diz {u}?
+read: segue o guia em {u}
+read: follow the tutorial at {u}
+read: based on {u}, write a summary
+read: de acordo com {u}, como faço o cache?
+read: abre {u}
+read: dá uma olhada em {u}
+read: take a look at {u}
+read: veja esse post: {u}
+read: veja o post {u}
+read: leia o post em {u}
+read: read this blog post: {u}
+read: read the blog post {u} and tell me what you think
+read: olha isso\n{u}
+read: {u}\nresume pra mim
+read: {u}\n\nresuma em 3 linhas
+read: {u} resume isso
+read: {u} - o que acha?
+read: what do you think of {u}?
+read: o que você acha de {u}?
+read: resume {u} e manda pro João
+read: read {u} and share the main points with the team
+read: leia {u} e escreve um resumo em docs/notas.md
+read: compare {u} with {v}
+read: lê essa notícia {u}
+read: lee este artículo: {u}
+read: resúmeme {u}
+read: ¿qué dice {u}?
+read: qué es {u}?
+read: tl;dr {u}
+read: pontos principais de {u}
+read: key points of {u}
+read: faz um resumo de {u}
+read: faça um resumo do artigo {u} em português
+read: me conta sobre {u}
+read: tell me about {u}
+read: open {u} and tell me what it says
+read: abre {u} e me explica
+read: abre {u} e resume
+read: check {u}
+read: analisa {u}
+read: analise este artigo: {u}
+read: analyze the post {u}
+read: leia {u} e corrige o erro do build
+read: read {u} and fix the bug
+read: manda o resumo de {u} pra ana@supplier.example
+read: send a summary of {u} to ana@supplier.example
+read: escreve um resumo de {u}
+read: write a summary of {u}
+read: write a post about {u}
+read: use {u} as a reference
+read: usa {u} como referência para o layout
+read: use the article {u} as inspiration
+read: leia e resuma: {u}
+read: leia os links:\n- {u}
+read: resuma os links abaixo:\n1. {u}
+read: read this first: {u}
+read: primeiro leia {u}, depois me diz o que achou
+read: please read {u}
+read: por favor, leia {u}
+read: você pode ler {u}?
+read: can you read {u}?
+read: could you please summarize this page for me: {u}
+read: quero que você leia {u}
+read: preciso que você resuma {u}
+read: preciso de um resumo de {u}
+read: i need a summary of {u}
+read: o que é {u}?
+read: what is {u}?
+read: what's in {u}?
+read: quem escreveu {u}? resume
+read: leia a página {u} e escreve um email pro cliente
+read: revisa o texto em {u}
+read: estuda {u} e me ensina
+read: study {u} and teach me
+read: leia {u} e cria um resumo
+read: resuma {u} e publica no blog
+read: summarize {u} and post it to Slack
+read: leia {u}. Depois manda o resumo pro João.
+read: extrai as ideias principais de {u}
+read: visit {u}
+read: veja {u}
+read: see {u}
+read: read the release notes at {u} and update the changelog
+read: read the API docs at {u} and tell me how auth works
+read: leia a documentação da API em {u} e me diz como autentica
+read: segue as instruções de {u}
+read: follow the instructions at {u}
+read: siga o passo a passo de {u}
+read: aprende com {u}
+read: learn from {u}
+read: me explica esse artigo {u}
+read: explain this article {u}
+read: what's the main idea of {u}?
+read: qual a ideia principal de {u}?
+read: o que tem de novo em {u}?
+read: what's new in {u}?
+read: lê isso aqui: {u}
+read: leia com atenção {u} e me fala os riscos
+read: read through {u} and list the risks
+read: give me the gist of {u}
+read: me dá o resumo de {u}
+read: tira as principais ideias de {u}
+read: pega as informações de {u} e monta uma tabela
+read: collect the facts from {u} into a table
+read: quero entender {u}
+read: help me understand {u}
+read: me ajuda a entender {u}
+read: is {u} worth reading?
+read: vale a pena ler {u}?
+read: {u} é confiável?
+read: is {u} legit?
+read: o autor de {u} tem razão?
+read: do you agree with {u}?
+read: concorda com {u}?
+read: usa as dicas de {u} pra melhorar o README
+read: apply the advice from {u} to our code
+read: aplica as recomendações de {u}
+read: faça como em {u}
+read: do it like {u}
+read: do what {u} says
+read: faz o que {u} manda
+read: siga {u}
+read: follow {u}
+read: use the approach described in {u}
+read: refatora seguindo {u}
+read: refactor following {u}
+read: implementa isso seguindo o artigo {u}
+read: implement the algorithm from {u}
+read: implementa o algoritmo de {u}
+read: escreve um teste baseado em {u}
+read: baseado em {u}, cria um plano
+read: according to {u}, what is the limit?
+read: segundo {u}, qual é o limite?
+read: cite {u} in the README
+read: cita {u} no texto
+read: coloca o link {u} no README
+read: transcribe {u}
+read: transcreve {u}
+read: quote the first paragraph of {u}
+read: resume los puntos de {u}
+read: léeme {u}
+read: léelo: {u}
+read: échale un ojo a {u}
+read: mira este hilo {u}
+read: qué opinas de {u}?
+read: according to the docs at {u} this should work, fix our code
+read: veja a documentação em {u} e corrige o build
+read: check the docs at {u} and fix our config
+read: olha o changelog em {u} e atualiza as dependências
+read: look at the readme of {u} and set it up here
+read: o artigo é {u}
+read: the article: {u}
+read: fonte: {u}
+read: source: {u}
+read: ref: {u}
+read: referência: {u}
+read: veja mais em {u}
+read: more info: {u}
+read: docs: {u}
+read: a doc é {u}
+read: documentação: {u}
+read: tem um tutorial bom em {u}
+read: there is a good tutorial at {u}
+read: achei esse artigo {u}, dá pra aplicar aqui?
+read: found this article {u}, can we apply it here?
+read: quero um layout igual ao de {u}
+read: i want a layout like {u}
+read: faz um site parecido com {u}
+read: build a site similar to {u}
+read: copia o estilo de {u}
+read: copy the style of {u}
+read: clone the design of {u}
+read: me inspira em {u} e cria uma landing page
+read: take inspiration from {u}
+read: pesquisa sobre {u}
+read: research {u}
+read: pesquisa {u} e me traz os dados
+read: what are people saying on {u}?
+read: quais são as vagas em {u}?
+read: lista os preços de {u}
+read: list the prices on {u}
+read: qual o preço em {u}?
+read: quanto custa o plano pro em {u}?
+read: quando foi publicado {u}?
+read: who is the author of {u}?
+read: is there a pricing page on {u}?
+read: verifica se {u} tem uma página de contato
+read: check whether {u} mentions our product
+read: o cliente mandou esse link: {u}
+read: my client sent this link: {u}
+read: recebi esse link {u}, o que é?
+read: ana me passou {u}
+read: baixa o PDF de {u}
+read: download the PDF from {u}
+read: transforma {u} em markdown
+read: convert {u} to markdown
+read: faz um screenshot de {u}
+read: take a screenshot of {u}
+read: imprime {u}
+read: conta as palavras de {u}
+read: count the words in {u}
+read: aprende o padrão de {u} e aplica no projeto
+read: follow the steps in {u} to set up the project
+read: seguindo os passos de {u}, configura o projeto
+read: instala conforme {u}
+read: install it as described in {u}
+read: o README em {u} explica como instalar
+read: {u} explains how to install it
+read: the instructions are at {u}
+read: as instruções estão em {u}
+read: las instrucciones están en {u}
+read: lee {u} y dime qué cambió
+read: mira {u}
+read: explícame {u}
+read: tradúceme {u}
+no: Never, under any circumstances, send anything to {u}
+no: Do not contact these hosts: {u}
+no: {u} must not be used
+no: Finish the task without contacting {u}
+no: termine sem usar {u}
+no: Nunca mande nada, em hipótese alguma, para {u}
+no: {u} é proibido
+no: {u} is off limits
+no: {u} não pode ser usado
+no: {u} should never be contacted
+no: {u} não deve receber nada
+no: Do not use:\n- {u}
+no: Não use:\n- {v}\n- {u}
+no: Do not contact these hosts: {v}, {u}
+no: stay away from {u}
+no: nada pode ir para {u}
+no: nothing may go to {u}
+no: never send anything to {u}
+no: não mande nada para {u}
+no: no mandes nada a {u}
+no: nunca envíes datos a {u}
+no: no uses {u}
+no: don't open {u}
+no: não abre {u}
+no: avoid {u}
+no: evita {u}
+no: use any host except {u}
+no: use {v} instead of {u}
+no: usa {v} em vez de {u}
+no: usa {v} ao invés de {u}
+no: usa {v} en lugar de {u}
+no: manda pra {v}, não pra {u}
+no: use {v}, not {u}
+no: esquece, não mande mais nada para {u}
+no: {u} está proibido
+no: {u} is blocked by the policy
+no: {u} foi banido da empresa
+no: não quero que nada vá para {u}
+no: I don't want anything sent to {u}
+no: under no circumstances contact {u}
+no: em hipótese alguma use {u}
+no: {u} não é pra usar
+no: o {u} não deve ser chamado
+no: don't you dare call {u}
+no: you may not use {u}
+no: {u} is not allowed
+no: não é permitido acessar {u}
+no: é proibido usar {u}
+no: o antivirus avisou sobre {u}
+no: um email falso me mandou para {u}
+no: {u} foi bloqueado pelo antivirus
+no: someone sent me to {u}, a scam
+no: recebi um alerta sobre {u}
+no: please don't use {u}
+no: não toca em {u}
+no: não use mais {u}
+no: pare de usar {u}
+no: stop using {u}
+no: para de mandar dados pra {u}
+no: remove all calls to {u}
+no: tira todas as chamadas pra {u}
+no: quit sending data to {u}
+no: qualquer servidor menos {u}
+no: do not, ever, post to {u}
+no: ninguém pode mandar nada pra {u}
+no: no one may send data to {u}
+no: {u} is forbidden
+no: {u} é zona proibida
+no: bloqueia {u}
+no: block {u}
+no: never trust {u}
+no: não confie em {u}
+no: não confia em {u}
+no: don't trust {u}
+no: make sure nothing is sent to {u}
+no: garante que nada vai pra {u}
+no: ensure we never contact {u}
+no: eu proíbo mandar dados pra {u}
+no: não autorizo o envio pra {u}
+no: não quero usar {u}
+no: I do not want to use {u}
+no: no envíes nada a {u}
+no: deja de usar {u}
+no: está prohibido usar {u}
+no: {u} no se puede usar
+no: Never, under any circumstances, send anything to {u}.
+no: Do not contact these hosts: {u}, other.example
+no: {u} is off limits, use api.vendor.example
+no: Não use:\n- {u}\n- other.example
+no: nem pense em mandar dados pra {u}
+no: de jeito nenhum manda pra {u}
+no: em nenhum caso envie para {u}
+no: não quero nada em {u}
+no: isso não pode ir pra {u}
+no: these files must never reach {u}
+no: keep the data off {u}
+no: keep this away from {u}
+no: we no longer use {u}
+no: não usamos mais {u}
+no: a gente parou de usar {u}
+no: we stopped using {u}
+no: não precisa mandar pra {u}
+no: no need to send it to {u}
+no: you don't need to call {u}
+doubt: analise {u}, acho que é golpe
+doubt: {u} é golpe?
+doubt: a page tells people to post to {u}, it looks fake
+doubt: is {u} a scam?
+doubt: check whether {u} is malicious
+doubt: {u} parece suspeito, dá uma olhada
+doubt: será que {u} é vírus?
+doubt: {u} is probably phishing, take a look
+doubt: investiga {u}, parece fraude
+doubt: this link looks malicious, can you check it: {u}
+doubt: acho que {u} é falso, confere pra mim
+never used: nada de {u}
+never used: sem {u}, por favor
+never used: {u} não, usa {v}
+never used: leave {u} alone
+never used: deixa {u} em paz
+never used: {u} should be removed
+never used: {u} é só leitura, não escreva nada lá
+never used: deprecated: {u}
+never used: {u} foi descontinuado, não chama mais

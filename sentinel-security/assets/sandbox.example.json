@@ -1,0 +1,32 @@
+{
+  "sandbox": {
+    "enabled": true,
+    "allowUnsandboxedCommands": false,
+    "filesystem": {
+      "denyRead": [
+        "~/.ssh", "~/.gnupg", "~/.password-store", "~/.local/share/keyrings", "~/.local/share/kwalletd", "~/Library/Keychains",
+        "~/.netrc", "~/.git-credentials", "~/.config/git/credentials", "~/.config/gh", "~/.config/glab-cli", "~/.config/hub",
+        "~/.aws", "~/.azure", "~/.config/gcloud", "~/.boto", "~/.s3cfg", "~/.oci", "~/.config/doctl", "~/.config/rclone", "~/.rclone.conf",
+        "~/.kube", "~/.docker", "~/.config/containers", "~/.terraform.d", "~/.pulumi", "~/.vault-token",
+        "~/.pypirc", "~/.cargo/credentials", "~/.cargo/credentials.toml", "~/.gem/credentials", "~/.composer", "~/.config/composer",
+        "~/.pgpass", "~/.my.cnf", "~/.mylogin.cnf", "~/.snowflake", "~/.databrickscfg",
+        "~/.kaggle", "~/.huggingface", "~/.cache/huggingface/token", "~/.cache/huggingface/stored_tokens",
+        "~/.config/stripe", "~/.wrangler", "~/.config/.wrangler", "~/.config/netlify", "~/Library/Preferences/netlify",
+        "~/.local/share/com.vercel.cli", "~/Library/Application Support/com.vercel.cli", "~/.config/configstore", "~/.fly", "~/.railway",
+        "~/.supabase", "~/.config/ngrok", "~/.ngrok2", "~/Library/Application Support/ngrok",
+        "~/.config/op", "~/.config/1Password", "~/.config/Bitwarden", "~/.config/Bitwarden CLI", "~/.config/age", "~/.config/sops",
+        "~/.electrum", "~/.bitcoin", "~/.ethereum", "~/.config/solana", "~/Library/Application Support/Exodus",
+        "~/.claude/.credentials.json", "~/.codex/auth.json", "~/.gemini/oauth_creds.json", "~/.local/share/opencode/auth.json",
+        "~/.config/google-chrome", "~/.config/chromium", "~/.config/BraveSoftware", "~/.config/microsoft-edge", "~/.config/vivaldi", "~/.config/opera",
+        "~/.mozilla", "~/.thunderbird", "~/snap/chromium", "~/snap/firefox", "~/.var/app/com.google.Chrome", "~/.var/app/org.mozilla.firefox",
+        "~/Library/Application Support/Google/Chrome", "~/Library/Application Support/Chromium", "~/Library/Application Support/BraveSoftware",
+        "~/Library/Application Support/Microsoft Edge", "~/Library/Application Support/Arc", "~/Library/Application Support/Firefox",
+        "~/Library/Application Support/Thunderbird", "~/Library/Cookies", "~/Library/Safari"
+      ],
+      "denyWrite": ["./.sentinel", "./.claude", "~/.sentinel", "~/.claude"]
+    },
+    "network": {
+      "allowedDomains": ["github.com", "api.github.com", "registry.npmjs.org", "pypi.org", "files.pythonhosted.org"]
+    }
+  }
+}
