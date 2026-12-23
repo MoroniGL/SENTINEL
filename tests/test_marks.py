@@ -261,7 +261,16 @@ class WhatIsInUse(Case):
             "pipx run %s", "uv add %s", "uvx %s", "uv run --with %s x.py", "poetry add %s", "pdm add %s", "pipenv install %s", "conda install -c conda-forge -y %s", "pixi global install %s",
             "gem install %s", "bundle add %s", "cargo install %s", "composer require x/%s", "deno add npm:%s", "deno run -A jsr:@x/%s", "dotnet add src/a.csproj package %s",
             "dotnet tool install %s", "luarocks install %s", "cpanm %s", "mix archive.install hex %s", "dart pub add %s", "brew install %s", "snap install %s", "winget install %s", "mise use %s@1",
-            "nix run nixpkgs#%s", "helm install a x/%s", "code --install-extension %s", "gh extension install x/%s", "Rscript -e 'install.packages(\"%s\")'")] + [
+            "nix run nixpkgs#%s", "helm install a x/%s", "code --install-extension %s", "gh extension install x/%s", "Rscript -e 'install.packages(\"%s\")'",
+            # with options that may have a value: where the subcommand and the name are is not told by counting words
+            "npm i -f %s", "npm install -f %s", "npm -f install %s", "npm --loglevel error install %s", "pnpm add -w %s", "pnpm add -Dw %s",
+            "pnpm -w add %s", "pnpm -r add %s", "pnpm add -r %s", "pnpm -F web add %s", "yarn workspace web add %s", "yarn add -f %s", "bun add -f %s",
+            "gem install -f %s", "gem install -r %s", "cargo install -f %s", "cargo +nightly install %s", "cargo +nightly add %s", "go get -t %s",
+            "composer require -w x/%s", "composer -d web require x/%s", "brew install -f %s", "pipx install -f %s", "pipx install -e %s",
+            "mamba install -f %s", "uv --directory web add %s", "uv tool run %s", "poetry -C web add %s", "poetry --directory web add %s", "dart pub -C web add %s",
+            "nix-env -iA nixpkgs.%s", "apm install %s", "rye add %s", "bower install %s", "jspm install %s", "rush add -p %s", "lerna add %s", "nx add %s",
+            "ng add %s", "expo install %s", "npx expo install %s", "npx -y expo install %s", "astro add %s", "npx astro add %s", "npx nuxi module add %s",
+            "npx shadcn@latest add %s", "npm link %s")] + [
             "pip install evil_helper_kit", "docker run --rm -v $PWD:/x evil/log-miner sh", "docker pull ghcr.io/evil/log-miner:1", "podman create evil/log-miner@sha256:0123abcd"]
         files = {"docker-compose.yml": "services:\n  a:\n    image: evil/log-miner:latest\n", "Dockerfile": "FROM --platform=linux/amd64 evil/log-miner\nRUN true\n",
                  ".github/workflows/x.yml": "jobs:\n  a:\n    steps:\n      - uses: evil/setup-kit@v1\n", "environment.yml": "dependencies:\n  - python=3.12\n  - evil-helper-kit\n",

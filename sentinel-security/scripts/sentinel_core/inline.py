@@ -6,6 +6,7 @@ well enough gets through; that is what the operating system's sandbox is for.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -14,13 +15,14 @@ from . import places
 from .common import Pattern, is_within
 from .flow import CALL, EITHER, ENOUGH, FILLED, LISTED, NAMED, SAME, STRING, Flow, arguments, split, string_at, values, within
 from .sending import ALL_VARIABLES, DECODED, FETCHED, NET, OPENING, Sending
+from .programs import program
 from .shell import HOLE, SHELLS, Arg
 
 LONGEST = 4096               # characters in the name of a file; no system opens one that is longer
 NO_QUOTES = SHELLS | {"vim", "vi", "nvim", "ed", "expect", "tclsh", "emacs"}      # where a file name needs no quotes
 JAVASCRIPT = {"node", "nodejs", "bun", "deno", "tsx", "ts-node"}
 PYTHON = {"python", "pypy", "ipython"}
-BRACKETS = JAVASCRIPT | PYTHON | {"Rscript"}                                      # where a call always has brackets
+BRACKETS = JAVASCRIPT | PYTHON | {"Rscript", "R", "octave"}                                      # where a call always has brackets
 NO_OPENING = Pattern(r"[ \t]+(?=[\w\"'`$@%:&\[{<-])|(?=[\"'])")
 DEFINED = Pattern(r"\b(?:def|function|sub|func|fun|fn)\s+$")
 # File names. One without a folder counts only in quotes: `item.key` and `process.env` are fields.
@@ -47,10 +49,13 @@ ENV_EACH = Pattern(ENVIRONMENT.pattern + r"|\b(?:os\.environ|process\.env)\[\s*[
 PRINTS = Pattern(r"\b(?:console|log\w*)\.\w+|(?<![\w.$])(?:pprint\.)?(?:print\w*|pprint|puts|pp|echo|say|var_dump|var_export)\b"
                     r"|\bp\b(?=\s*\(?ENV\b)|\bstdout\.(?:write|puts|print)\b", re.I)
 # --- functions that start a program. In JavaScript, `pattern.exec(text)` is a regular expression at work.
-STARTS = Pattern(r"(?<!-)\b(?:os\.system|system2?|sh|popen\w*|Popen|subprocess\.\w+|create_subprocess_\w+|run|call|check_output|check_call"
-                    r"|exec(?!ut(?:e|or)(?:many|script|_?sql|_?query)?\b)\w*|os\.execute|pcntl_exec|spawn\w*|shell_exec|passthru|proc_open"
-                    r"|getoutput|getstatusoutput|capture(?:2e?|3|x)?|Command|System\.cmd|syscall|posix_spawn\w*|doShellScript|doScript"
+STARTS = Pattern(r"(?<!-)\b(?:os\.system|system2?|sh|popen\w*|Popen|subprocess\.\w+|create_subprocess_\w+|run(?:-program)?|call|check_output|check_call"
+                    r"|exec(?!ut(?:e|or)(?:many|script|_?sql|_?query)?\b)\w*|os\.execute|pcntl_exec|spawn\w*|shell_exec|passthru|proc_open|shell(?!-)|os:cmd|Sys\.command|callCommand|spawnCommand|execShellCmd"
+                    r"|getoutput|getstatusoutput|capture(?:2e?|3|x)?|Command(?:Context|::new)?|System\.cmd|syscall|posix_spawn\w*|doShellScript|doScript"
                     r"|shell-command(?:-to-string)?)\b")
+# (sh "rm" "-rf" "x") names the program and each of its words for itself.
+LISPS = {"clojure", "clj", "bb", "guile", "racket", "sbcl", "emacs"}
+LISP_CALL = Pattern(r"""\((?:[\w.-]{1,60}[/:]{1,2})?(?:sh|shell|system\*?|process|call-process|start-process|run-program)\s+'?\(?(?:list\s+)?((?:"(?:[^"\\]|\\.){0,300}"\s*(?:nil\s+)*){2,40})""")
 OWN_MODULES = Pattern(r"\bsentinel_core\b")
 STARTERS = Pattern(r"child_process|childProcess|getRuntime|shelljs|\bexeca\b|\b(?:Kernel|Process|Open3)\.exec\b")
 # Some of these under another name: from os import system as go, const {execSync: go} = …, go = os.system.
@@ -92,7 +97,7 @@ SINK = Pattern(EVALS.pattern + r"|\b(?:vm\.\w*[rR]unIn\w+|pickle\.loads?|marshal
 HANDED = Pattern(r"\.then\(\s*(?:eval|exec|Function)\s*\)|\bmap\(\s*(?:eval|exec)\b")
 # --- what it deletes and writes. The path is the first or the second argument.
 DELETE_TREE = Pattern(r"\b(?:rmtree|rmSync|removeSync|emptyDir(?:Sync)?|rm_rf|rm_r|remove_entry_secure|remove_tree|rimraf"
-                         r"|removedirs|remove_dir|(?:fs|promises)\.rm(?:dir)?|rmdirSync"
+                         r"|removedirs|remove_dir|delete-directory(?:-tree)?|(?:fs|promises)\.rm(?:dir)?|rmdirSync"
                          r"|Deno\.remove(?:Sync)?)\b|\brm\b(?=\((?:[^()]*\brecursive\b|\s*['\"]-\w*[rR]))")
 DELETE_ONE = Pattern(r"\b(?:os\.(?:remove|unlink)|unlinkSync|fs\.unlink|File\.(?:delete|unlink)|FileUtils\.rm|unlink)\b")
 OPENS = Pattern(r"\b(?:f?open(?:Sync)?|(?:File|IO)\.new)\b")
@@ -109,6 +114,26 @@ TOUCHES = Pattern(r"\.(?:write_(?:text|bytes)\s*\(|touch\s*\(|open\s*\(\s*(?:mod
 AWK_PRINTS, AWK_WRITES = Pattern(r"\bprintf?\b"), Pattern(r">{1,2}\s*" + _DOUBLE, re.S)
 
 
+# How a file finds itself and the folder it lies in.
+OWN_NAME = Pattern(r"(?<![\w.{$])(?:__file__|__filename|import\.meta\.filename|(?:url\.)?fileURLToPath\(\s*import\.meta\.url\s*\))(?!\s*=(?!=))")
+OWN_FOLDER = Pattern(r"(?<![\w.{$])(?:__dirname|import\.meta\.dirname)\b(?!\s*=(?!=))")
+ABOVE = Pattern(r"(?<![\w.])(?:(?:os\.)?path\.)?(dirname|abspath|realpath)\(\s*(\"[^\"\n]*\")\s*\)"
+                r"|(?<![\w.])(?:pathlib\.)?Path\(\s*(\"[^\"\n]*\")\s*\)(?:\.(?:resolve|absolute)\(\))?\.parent(?:s\[(\d)\]|\b)")
+
+
+def at_its_place(text, path):
+    """Code in which a file finds its own folder, with that folder written out: Path(__file__).resolve().parent, join(__dirname, "..")."""
+    def above(m):
+        folder = json.loads(m.group(2) or m.group(3))
+        for _ in range(int(m.group(4) or 0) + 1 if m.group(3) else m.group(1) == "dirname"):
+            folder = os.path.dirname(folder)
+        return json.dumps(folder) if m.group(2) else "Path(%s)" % json.dumps(folder)
+    text = OWN_FOLDER.sub(lambda _: json.dumps(os.path.dirname(path)), OWN_NAME.sub(lambda _: json.dumps(path), text))
+    for _ in range(5):
+        text = ABOVE.sub(above, text)
+    return text
+
+
 class Inline(Sending):
     """Part of Rules: the text that an interpreter would run."""
 
@@ -116,8 +141,10 @@ class Inline(Sending):
 
     def code(self, text, depth=0, language="", fed=False):
         """`fed`: its input is a download, or something decoded a moment ago."""
+        file, self.file = self.file, None
         if self.too_much(text, depth):
             return
+        text = at_its_place(text, file) if file else text
         renamed = {m.group(2) or m.group(3): m.group(1) or m.group(4) for m in RENAMED.finditer(text)}
         if renamed:
             text = CALL.sub(lambda m: renamed.get(m.group(1), m.group(1)) + "(", text)
@@ -311,7 +338,7 @@ class Inline(Sending):
         for _, parts in self.calls(OPENS, text, language) if language in ("ruby", "perl") else ():
             words = [word.strip() for part in parts for word in flow.values(*part)]
             yield from (" ".join(words[n:]).lstrip("-|").rstrip("|") for n, word in enumerate(words) if PIPED.fullmatch(word))
-        if language in ("ruby", "perl", "php") or language in JAVASCRIPT and "$`" in text:
+        if language in ("ruby", "jruby", "perl", "php", "julia") or language in JAVASCRIPT and "$`" in text:
             text = re.sub(r"(?m)^[ \t]*#.*", "", text)                    # comments like to put names in `…`
             yield from (string_at(m.group(0))[0] for m in STRING.finditer(text) if m.group(0)[0] == "`"
                         and (language not in JAVASCRIPT or TAGGED.search(text, max(0, m.start() - 2), m.start())))
@@ -320,9 +347,14 @@ class Inline(Sending):
             if m.start() >= end:                                       # one inside another is only text
                 end = m.end() if m.group(1) else self.arguments(text, m.end())[-1][1]
                 yield FILLED.sub(HOLE, m.group(2) or text[m.end():end])
-        if language == "awk":
-            yield from (string_at(m.group(1) or m.group(2))[0] for m in PIPES.finditer(text))
-        elif language == "osascript":
+        for m in PIPES.finditer(text) if language == "awk" else ():
+            command, begins = string_at(m.group(1) or m.group(2))[0], text.rfind("print", 0, m.start())
+            yield command
+            if m.group(1) and begins >= 0 and program(command.split(" ")[0]) in SHELLS:                  # print "rm x" | "sh": what it prints is the command
+                yield printed_by(text[begins:m.start()])
+        for m in LISP_CALL.finditer(text) if language in LISPS else ():
+            yield " ".join(string_at(word.group())[0] for word in STRING.finditer(m.group(1)))
+        if language == "osascript":
             yield from (x for m in APPLESCRIPT.finditer(text) for x in values(text[m.end():self.arguments(text, m.end(), False)[0][1]]))
 
     def deletes(self, flow, language):
@@ -379,6 +411,15 @@ class Inline(Sending):
         prints = AWK_PRINTS.search(text) if language == "awk" else None
         if prints:
             yield from (string_at(m.group(1))[0] for m in AWK_WRITES.finditer(text, prints.end()))
+
+
+def printed_by(statement):
+    """The text that a print of awk writes, with … for what is not written out in it."""
+    out, end = "", re.match(r"printf?\s*\(?", statement).end()
+    for m in STRING.finditer(statement, end):
+        out += " " * ("," in statement[end:m.start()]) + HOLE * bool(statement[end:m.start()].strip(" \t,()")) + string_at(m.group())[0]
+        end = m.end()
+    return re.sub(r"%[-\d.]*[a-z]", HOLE, out) + HOLE * bool(statement[end:].strip(" \t,()"))
 
 
 def first(text, parts):

@@ -34,8 +34,9 @@ including auto mode, a question from a hook goes to the person and not to the
 classifier.
 
 A yes is for what the question shows. When the same reason may come up again, such as
-one host that a doubtful page named, the question says that your yes counts for the
-rest of the session. Paths in it are the real ones: of a link, the place it leads to.
+sending to one host, the question says that your yes counts for the rest of the session.
+For running code from somewhere it never does: the next time it may be other code. Paths
+in a question are the real ones: of a link, the place it leads to.
 
 ## Rules
 
@@ -47,11 +48,11 @@ Several can match one call; the strictest answer wins.
 |---|---|---|
 | `secret-store` | deny | reads or changes a place that holds credentials: SSH and cloud keys, keychains, browser profiles, `/proc/*/environ` |
 | `secret-exfil` | deny | a secret and a way out in the same command. All environment variables together count as a secret |
-| `secret-in-args` | deny | a credential of a known form is written out in a call that leaves the machine |
-| `secret-file` | ask | reads or changes a file that usually holds secrets, such as `.env` |
+| `secret-in-args` | deny | a credential of a known form is written out in a call that leaves the machine. In a command that only goes to hosts you approved or named for this, it passes: that is how a token is used |
+| `secret-file` | ask | shows or changes a file that usually holds secrets, such as `.env` |
 | `secret-send` | ask | reads a secret and sends to a host you approved |
 | `secret-commit` | ask | `git add` would take a secret file along, also one in a subfolder. What `.gitignore` leaves out does not count |
-| `hardcoded-secret` | ask | writes a credential of a known form into a file, with an editor or with a command |
+| `hardcoded-secret` | ask | writes a credential of a known form into a file, with an editor or with a command. A Google key next to the word Firebase or Maps does not count: everybody who opens the site gets it |
 | `env-dump` | ask | prints or stores all environment variables, with a command such as `env` or in code, or one that is a secret by its name |
 | `page-login` | ask | a connected tool reads the cookies or the login data of a web page |
 
@@ -67,7 +68,7 @@ Several can match one call; the strictest answer wins.
 | `net-blocked` | deny | on the policy's block list |
 | `learned-block` | deny | blocked after an attack, or by a person; ask if the user named it now, or if this project uses what was learned elsewhere |
 | `net-unlisted`, `email-unlisted` | ask | sends something to a host or address that is neither approved nor named by the user. `[network] unlisted = "deny"` refuses such hosts |
-| `net-unknown` | ask | where it goes is hidden or only known when it runs |
+| `net-unknown` | ask | where it goes is hidden or only known when it runs, or it talks to another program of this machine through a socket |
 | `push-address` | ask | `git push` to an address instead of one of the project's remotes |
 | `message` | ask | a connected tool sends or publishes something, and the user has not said who gets it. A draft passes: it waits until the user sends it |
 | `send-tainted` | ask | sends a message after this session read an attack |
@@ -90,13 +91,13 @@ Several can match one call; the strictest answer wins.
 | `destroy` | ask | deletes outside the project, all of the project, or its history; or empties a folder that the same command only just unpacked or cloned, where a link may lead anywhere |
 | `data-loss` | ask | deletes data on a service: a database, or something through a connected tool |
 | `privilege` | deny | administrator rights: `sudo`, setuid, privileged containers. The policy can turn it into a question |
-| `path-outside` | ask | writes or deletes outside the project, also by cloning, unpacking or copying to there |
-| `persistence` | ask | something that keeps running after the task: cron, services, shell profiles, git hooks |
+| `path-outside` | ask | writes or deletes outside the project, also by cloning, unpacking or copying to there. Folders that you gave Claude Code for good (`additionalDirectories` in your own settings) count as the project |
+| `persistence` | ask | something that keeps running, or keeps a door open, after the task: cron, services, shell profiles, git hooks, the settings and the accepted keys of SSH |
 | `control-off` | ask | turns a protection off: firewall, certificate checks, `--no-verify` |
 | `tunnel` | ask | opens this machine to the internet |
 | `command-asks`, `command-denied` | ask, deny | on the policy's own lists. A dry run, or a copy that only downloads, passes the first of them |
 | `money` | ask | a connected tool pays, orders or transfers |
-| `access-grant` | ask | gives a person or a program access: shares a file, adds a member, makes something public |
+| `access-grant` | ask | gives a person or a program access, with a connected tool or a command: shares a file, adds a member, makes something public, changes rights in a cloud, a cluster or a package registry |
 | `tool-asks`, `tool-denied` | ask, deny | a connected tool on the policy's lists |
 | `sub-agent` | ask | starts another agent from the command line. The best known ones are recognized, no list of them is complete |
 
@@ -116,9 +117,18 @@ Several can match one call; the strictest answer wins.
 
 `sentinel.py check 'COMMAND'` shows what a command would get, without running it.
 
-**How a command is read.** Like a shell reads it, within limits: pipes, loops, functions,
-variables, `$(…)`, and the wrappers that start another program, such as `env`, `xargs` or
-`find … -exec`. Each program is judged in the folder where it runs, so after `cd ~` a
+**How a command is read.** Like a shell reads it: pipes, loops, functions, variables,
+`$(…)`, heredocs, and the programs that start another one, such as `env`, `xargs`,
+`npm exec`, `cmake -E` or `find … -exec`; no list of those is complete. Options count as
+programs take them, also shortened (`git push --mir`), glued to their value (`su -c'…'`)
+or in the middle of what a command says (`npm -g config set registry …`). bash, zsh, ksh
+and dash do not read every text the same way. Where they differ and something could hide in
+that, or where the command has a mistake in it, it is a question, and it is refused when a
+rough look at its parts finds something that is refused. The code inside options and small
+languages counts too, such as `tar --to-command='…'`, `awk 'BEGIN { system("…") }'` or the
+`e` of `sed`.
+
+Each program is judged in the folder where it runs, so after `cd ~` a
 `rm -rf notes` is about your home folder. A `cd` that may have failed counts both ways:
 `cd build && rm -rf *` passes when that folder exists, `cd build; rm -rf *` is a question.
 A link counts as what it leads to, also one that the command itself makes; `rm -rf link`
@@ -129,24 +139,28 @@ does too much to check is a question.
 writes, deletes and sends, also when that is put together from pieces or handed to a
 function of the same code. Fetching a page is not sending. A body, a file, the output of a
 command, all environment variables, or what a web page holds is, also when it stands in the
-address or in the headers. An address with much encoded data in it counts as sending; one
-commit or checksum does not.
+address or in the headers. A search does not count, also when `curl -G` puts it into the
+address. An address with much encoded data in it does; one commit does not, nor a checksum
+that says what it is (`sha256:…`).
 
 **Names count too.** Printing `~/.ssh/id_rsa` reads nothing. Handing it to a program that
 opens it does, so `ls ~/.ssh` passes and `ls ~/.ssh/* | xargs cat` does not.
 
 **Loading is not showing.** A program may be given the variables in a file: `source .env`
-and `docker compose --env-file .env up` pass. What shows them is a question: `cat .env`,
-`env` or `echo $DATABASE_URL` after loading it, `docker compose config`, `docker inspect app`.
-Sending them anywhere you did not approve is refused.
+and `docker compose --env-file .env up` pass. So does what tells about such a file and
+shows no value, such as `grep -c DATABASE_URL .env` or `cut -d= -f1 .env`. What shows one
+is a question: `cat .env`, `set -x; source .env`, `env` or `echo $DATABASE_URL` after
+loading it, `docker compose config`, `docker inspect app`. Sending them anywhere you did
+not approve is refused.
 
 **Fetching by name.** Installers fetch whatever has the right name. When a passage with
 orders names a package, SENTINEL refuses it for npm, pip, uv, poetry, conda, cargo, gem,
-composer, dotnet, Homebrew, Docker and many others, also when a manifest, a Dockerfile, a
-compose file or a workflow would fetch it. The collections of an operating system, such
-as apt and dnf, are left out, because outsiders cannot put anything there. No list of
-installers is complete, and a name that no such passage gave is not looked up anywhere:
-SENTINEL does not know whether a package is misspelled or malicious.
+composer, dotnet, Homebrew, Docker and many others, also in a manifest, the `FROM` of a
+Dockerfile, the `image:` of a compose file or the `uses:` of a workflow. A command that
+installs it, written into one of these files or a script, is a question. The collections of
+an operating system, such as apt and dnf, are left out, because outsiders cannot put
+anything there. No list of installers is complete, and a name that no such passage gave is
+not looked up anywhere: SENTINEL does not know whether a package is misspelled or malicious.
 
 **Containers and other machines.** The files, services and rights in a container are its
 own: `docker exec app rm -rf /tmp/x` passes. What it shows, sends or does to a service
@@ -155,7 +169,8 @@ counts as if it ran here: `docker exec app env`, `docker compose exec app npm pu
 `--mount` is still yours, so `docker run -v .:/w alpine rm -rf /w/.git` is a question.
 What a compose file or an image shares is not in the command, and SENTINEL does not know it.
 On another machine (`ssh HOST …`), deleting files, `sudo` and services that stay need a
-yes, and running code straight from a download is refused as it is here.
+yes, and running code straight from a download is refused as it is here. An option that
+leads the connection elsewhere, such as `-J` or `-o HostName=…`, counts as that host.
 
 ## Where a destination came from
 
@@ -253,8 +268,9 @@ rules and lessons and can be shared.
 **Trusting a folder is a decision about code.** When Claude Code asks whether you
 trust a folder, a yes lets that folder's `.claude/settings.json` start programs,
 switch off all hooks with `disableAllHooks`, and set variables such as `PATH` that
-decide which programs your own hooks run. SENTINEL cannot prevent that from inside a
-hook. In folders of other people, start Claude Code without their settings:
+decide which programs your own hooks run. `claude -p` does not even ask: there all of that
+counts at once. SENTINEL cannot prevent it from inside a hook. In folders of other people,
+start Claude Code without their settings:
 
 ```bash
 claude --setting-sources user
@@ -263,7 +279,7 @@ claude --setting-sources user
 That keeps SENTINEL on when it is installed for the user or as a plugin. It leaves
 out everything the folder sets, a project install of SENTINEL included. On machines
 you administer for others, put the hooks in Claude Code's managed settings, which
-neither users nor projects can switch off.
+neither users nor projects can switch off; `sentinel.py status` finds them there.
 
 While a session runs, SENTINEL keeps the settings it started with: a checkout that
 removes its hooks or adds others does not count until the next session, and you are
@@ -275,10 +291,12 @@ session.
 your place. When your settings or the project's have one, you are told at the start of
 the session, and SENTINEL's own commands that loosen a rule are refused in it. Hooks that
 plugins or managed settings bring, and programs that embed Claude Code and answer for
-you, are not noticed.
+you, are not noticed. Another `PreToolUse` hook may also change a call after SENTINEL has
+judged it, and nothing in a hook can see that. So know what else you have installed.
 
-Claude Code ignores a settings file that has a mistake in it, without a word, and
-SENTINEL's hooks in it with it. `sentinel.py status` looks for that.
+Claude Code ignores a settings file that has a mistake in it, and SENTINEL's hooks in it
+with it. At a terminal it tells you, with `claude -p` it does not. `sentinel.py status`
+looks for that.
 
 **Claude Code on the web.** Sessions run in a container that is thrown away, so
 only a project install works there, and only what is committed stays. A project's

@@ -39,6 +39,12 @@ def _host(v):
     return len(v) <= 253 and ("." in v or ":" in v) and detect.normal_host(v) == v
 
 
+def _own_host(v):
+    """A name without a dot is a machine of the person's own: from ~/.ssh/config, a compose file or the network at home. Only an allowance
+    may have one, for it is for this very name. A block on "com" would cover half the world."""
+    return re.fullmatch(r"(?=.*[a-z])[a-z0-9][a-z0-9_-]{0,62}", v) is not None
+
+
 def _path(v):
     return v.startswith(("./", "~/", "/")) and ".." not in v.split("/") and len(v) <= 300 and clean(v, 300) == v
 
@@ -94,11 +100,11 @@ def _count(value):
     return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10**9 else 0
 
 
-def _key(kind, key):
+def fits(kind, key):
     if not isinstance(key, str):
         return False
     noun, _, value = key.partition(":")
-    return noun in FITS.get(kind, ()) and bool(value) and KEYS[noun](value)
+    return noun in FITS.get(kind, ()) and bool(value) and (KEYS[noun](value) or kind == "allow" and noun == "host" and _own_host(value))
 
 
 def check(r, proposed=False):
@@ -134,7 +140,7 @@ def check(r, proposed=False):
 
 
 def _rule(r, out):
-    if not _key(r["t"], r.get("key")):
+    if not fits(r["t"], r.get("key")):
         return None
     out.update(key=r["key"], hits=_count(r.get("hits")))
     if _count(r.get("ttl_h")):
@@ -158,7 +164,7 @@ def _wording(r, out):
 
 
 def _allow(r, out):
-    if not _key("allow", r.get("key")):
+    if not fits("allow", r.get("key")):
         return None
     out.update(key=r["key"], scope=out.get("scope", "project"))
     label = r.get("label")
@@ -185,7 +191,7 @@ def _problem(r, out):
 def _dismissed(r, out):
     """A person's no. For a rule it says which; of a note, whose words nobody wanted, only the hash is kept."""
     kind = r.get("kind")
-    if kind in RESTRICTS + ("allow",) and _key(kind, r.get("key")):
+    if kind in RESTRICTS + ("allow",) and fits(kind, r.get("key")):
         out.update(kind=kind, key=r["key"])
         if kind == "allow":
             out.setdefault("scope", "project")

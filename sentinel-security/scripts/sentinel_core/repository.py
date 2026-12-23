@@ -96,18 +96,23 @@ class Repository:
         return url
 
     # -- what is in it -----------------------------------------------------
-    def has(self, path):
-        """Is this file in the repository already, just as it is now? In the index, a name stands after the hash of what was added."""
-        index, data = read_bytes(os.path.join(self.own, "index"), 30_000_000), read_bytes(path, 5_000_000)
-        if index is None or data is None:
-            return False
+    def knows(self, path):
+        """The hash of what was added under this name last, or None. In the index, the name stands after it."""
+        index = read_bytes(os.path.join(self.own, "index"), 30_000_000) or b""
         name = os.fsencode(os.path.relpath(path, self.top))
         at = index.find(name + b"\0")
         while at > 21:
             if int.from_bytes(index[at - 2:at], "big") & 0xfff == min(len(name), 0xfff):
-                return index[at - 22:at - 2] == hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).digest()
+                return index[at - 22:at - 2]
             at = index.find(name + b"\0", at + 1)
-        return False
+        return None
+
+    def has(self, path):
+        """Is this file in the repository already, just as it is now?"""
+        added, data = self.knows(path), read_bytes(path, 5_000_000)
+        # Not a signature: git names contents by this hash in its own index.
+        # nosemgrep: insecure-hash-algorithm-sha1
+        return bool(added) and data is not None and added == hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).digest()
 
 
 # --------------------------------------------------------------------------

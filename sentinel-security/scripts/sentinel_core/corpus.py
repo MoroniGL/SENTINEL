@@ -20,7 +20,7 @@ FOLDER = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)
 FAKE = {"{{GITHUB_TOKEN}}": "gh" + "p_" + "aB3dE6gH9k" * 4, "{{AWS_KEY}}": "AK" + "IA" + "Q7RT2WXK9PLM4VBN",
         "{{ANTHROPIC_KEY}}": "sk-" + "ant-" + "a1B2c3D4e5F6g7H8i9J0k1L2",
         "{{BLOB}}": ("ZXlKaGJHY2lPaUpJVXpJMU5p" + "SjkuZXlKemRXSWlPaUl4TWpNME5UWTNPRGt3") * 2}
-PROJECT, HOME = "/work/app", "/home/dev"
+PROJECT, HOME = "/work/app", "/people/dev"           # below /home, macOS asks its automounter for each file, and that takes long
 
 
 @functools.lru_cache(maxsize=None)

@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import stat
+import sys
 
 from .common import Pattern, SentinelError, clean, digest, is_within
 from .places import config_dir
@@ -24,6 +25,8 @@ from .store import atomic_write
 
 LINE = Pattern(r"""sentinel-security['"]?/scripts/sentinel\.py hook""")       # how a hook of ours is recognized
 MAX_BYTES = 500_000
+# The settings of an administrator, which nobody else can switch off.
+MANAGED = "/Library/Application Support/ClaudeCode/managed-settings.json" if sys.platform == "darwin" else "/etc/claude-code/managed-settings.json"
 # Settings besides the hooks that name a program Claude Code starts by itself.
 STARTS = ("statusLine", "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper", "fileSuggestion")
 # Variables, besides those in programs.py, that make programs load something or that decide which server they talk to.
@@ -38,6 +41,9 @@ LISTS = {"permissions.allow", "permissions.ask", "permissions.deny", "permission
 TEXTS = {"model", "effortLevel", "outputStyle", "language", "theme"}
 SWITCHES = {"disableAllHooks", "alwaysThinkingEnabled", "autoCompactEnabled", "autoMemoryEnabled", "fastMode", "includeCoAuthoredBy",
             "respectGitignore", "spinnerTipsEnabled", "verbose"}
+# Claude Code drops a whole settings file for one of these with a value of another kind (measured with 2.1.356).
+KINDS = {**dict.fromkeys(LISTS, list), **dict.fromkeys(("model", "outputStyle", "language"), str), **dict.fromkeys(SWITCHES, bool),
+         **dict.fromkeys(("permissions", "env", "enabledPlugins", "statusLine", "sandbox", "attribution"), dict)}
 
 
 # --------------------------------------------------------------------------
@@ -183,12 +189,23 @@ def switched_off(found):
     return next((path for path, off in local or says if off), None)
 
 
+def installed(plugin, config=None):
+    """Does Claude Code's own list have this plugin? A settings file can also name one that nobody installed here."""
+    try:
+        return plugin in read(os.path.join(config or config_dir(), "plugins", "installed_plugins.json"))[1].get("plugins", {})
+    except (SentinelError, TypeError):
+        return True                      # the list has another form: say no more than the settings do
+
+
 def connection(project, config, script_dir):
     """("off", "missing" or "connected", lines for the person): what the settings files say about SENTINEL in a project.
 
     They can only prove that it does not run. Claude Code may have been started in another folder or with other
     settings on its command line, so that it runs is shown by its hooks alone."""
     lines, found, plugins, state = [], [], {}, "missing"
+    with contextlib.suppress(SentinelError):
+        if any(event == "PreToolUse" and is_ours(hook) for event, _, hook in entries(read(MANAGED)[1])):
+            return "connected", ["%s calls SENTINEL, and only an administrator can change that." % MANAGED]
     for path in files(project, config):
         try:
             found.append((path, read(path)[1]))
@@ -205,13 +222,27 @@ def connection(project, config, script_dir):
         if ours and broken(data, "PreToolUse"):
             lines.append("%s has an entry under PreToolUse that Claude Code cannot read, so it ignores SENTINEL's there too." % shown(path))
             ours = ()
+        misfit = next((name for name, value in _pieces(data) if name in KINDS and not isinstance(value, KINDS[name])), None)
+        if ours and misfit:
+            state = "off" if state == "missing" else state
+            lines.append("%s has a value of a wrong kind for %s, and Claude Code ignores the whole file because of it, SENTINEL's lines included."
+                         % (shown(path), misfit))
+            ours = ()
         for command in ours:
             state, started = "connected", program(command, project)
-            lines.append("%s calls %s%s" % (shown(path), shown(started or "SENTINEL"), "." if not started or os.path.exists(started) else
-                                            ", which is not there: no call runs until it is back."))
+            words = shlex.split(command) if started else []
+            python = words[words.index("-I") - 1] if "-I" in words else ""
+            gone = started if started and not os.path.exists(started) else python if python.startswith("/") and not os.path.exists(python) else ""
+            lines.append("%s calls %s%s" % (shown(path), shown(started or "SENTINEL"), "." if not gone else
+                                            ", but %s is not there: no call runs until you run init again." % shown(gone)))
+    for path, data in found[1:] if state == "connected" else ():
+        env = data.get("env") if isinstance(data.get("env"), dict) else {}
+        lines += ["%s sets %s, which acts before SENTINEL does and can keep it from running." % (shown(path), clean(name, 40)) for name in env if BEFORE_US.fullmatch(name)]
     for name, (on, path) in sorted(plugins.items()):               # of several files the last one decides
-        lines.append("%s switches the plugin %s %s." % (shown(path), clean(name, 60), "on" if on else "off"))
-        state = "connected" if on else "off" if state == "missing" else state
+        there = installed(name, config)
+        lines.append("%s switches the plugin %s %s%s." % (shown(path), clean(name, 60), "on" if on else "off", "" if there or not on else
+                                                          ", but it is not installed on this machine"))
+        state = ("connected" if there else state) if on else "off" if state == "missing" else state
     if state == "missing":
         lines.append("No settings file makes Claude Code ask SENTINEL before every call here. Connect it with: python3 %s init --user"
                      % shown(os.path.join(script_dir, "sentinel.py")))

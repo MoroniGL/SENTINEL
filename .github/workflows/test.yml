@@ -73,9 +73,15 @@ jobs:
           npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.355
           claude --version
 
-      - name: Allow the sandbox to create user namespaces
-        # Ubuntu 24.04 runners restrict them; this machine is thrown away afterwards.
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Let the sandbox work on Ubuntu
+        # Ubuntu limits user namespaces, and a profile of AppArmor takes all rights from what bubblewrap starts, also those that the sandbox
+        # gives up by itself in a second step. This machine is thrown away afterwards.
+        run: |
+          echo "loaded for bwrap:"; sudo grep bwrap /sys/kernel/security/apparmor/profiles || echo "nothing"
+          for profile in $(sudo grep -ls bwrap /etc/apparmor.d/*); do sudo apparmor_parser --remove "$profile" || true; done
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-user --unshare-pid unshare --user --map-root-user echo "a namespace in a namespace works" \
+            || echo "a namespace in a namespace does not work here: the test of the sandbox will fail"
 
       - name: End-to-end tests
         run: python -m unittest discover -s tests -p "test_e2e.py" -v

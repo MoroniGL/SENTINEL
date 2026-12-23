@@ -23,8 +23,8 @@ EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Post
 # PATH. So the usual folders are searched first, in a statement of its own: `env` would be looked up in that PATH as well.
 # /usr/bin comes last because on a Mac its python3 is old, or only opens a window that offers to install one.
 SHARED = 'PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:$PATH"; python3'
-WAY_OUT = "take the sentinel.py lines out of %s"
-PLUGIN_WAY_OUT = "run claude plugin disable sentinel@sentinel"
+WAY_OUT = "run its init again, or take the sentinel.py lines out of %s"
+PLUGIN_WAY_OUT = "install the plugin again, or run claude plugin disable sentinel@sentinel"
 NEW_ENOUGH = "import sys; print(sys.version_info >= (3, 11))"
 MANAGED = Pattern(r"/(?:\.pyenv|\.asdf|\.rye|mise|uv)/|^/nix/store/")       # Pythons that other tools add and delete
 
@@ -37,9 +37,12 @@ def hooks(folder, python=SHARED, way_out=WAY_OUT % ".claude/settings.json"):
         # Python ends with 2 when a file is missing, and to Claude Code 2 means no, to a prompt too. Without an answer from
         # SENTINEL only calls and changes of the settings are refused, so that a person can still ask what is wrong.
         if event == "PreToolUse":
-            text = "SENTINEL gave no answer, so nothing runs. If its files or its Python are missing, a person has to bring them back, " \
-                   "or %s and start a new session." % way_out
-            hook["command"] += " || { echo %s >&2; exit 2; }" % shlex.quote(text)
+            text = "SENTINEL gave no answer, so nothing runs. If its files or its Python are missing, a person has to %s " \
+                   "and start a new session." % way_out
+            # Claude Code shows a person only the first line of an error, so the shell and Python must not complain before us.
+            path, name = python.rpartition("; ")[::2]
+            hook["command"] = "%scommand -v %s >/dev/null && test -f %s/scripts/sentinel.py && %s -I %s/scripts/sentinel.py hook || { echo %s >&2; exit 2; }" % (
+                path and path + "; ", name, folder, name, folder, shlex.quote(text))
             hook["onFailure"] = "block"
         else:
             hook["command"] += " || exit 2" if event == "ConfigChange" else " || exit 1"
@@ -104,6 +107,7 @@ def init(folder, user=False):
     except (OSError, ValueError) as exc:
         raise SentinelError("it stopped halfway: %s. Done until then: %s" % (clean(exc), "; ".join(done) or "nothing"))
     done.append("connected the hooks in %s" % path)
+    done.append("its commands start with: python3 %s" % shlex.quote(os.path.join(at.skill, "scripts", "sentinel.py")))
     done += ["the hooks run with %s%s" % (python, remark)] if at.user else about_projects(at.folder)
     if at.user and not user:
         done.insert(0, "this folder holds your own settings, so SENTINEL was installed for all your projects, as with --user")
@@ -229,7 +233,8 @@ def remove(folder, user=False):
     except (OSError, ValueError) as exc:
         raise SentinelError("it stopped halfway: %s. Done until then: %s" % (clean(exc), "; ".join(done) or "nothing"))
     state, lines = settings.connection(at.folder, at.config, os.path.join(at.skill, "scripts"))
-    rest = ["SENTINEL is still connected here: %s%s" % (line, " To remove it: claude plugin uninstall sentinel@sentinel" * ("the plugin" in line))
+    rest = ["SENTINEL is still connected here: %s To remove it: %s" % (line, "claude plugin uninstall sentinel@sentinel" if "the plugin" in line else
+                                                                       "sentinel.py remove --user" if not at.user else "sentinel.py remove %s" % at.folder)
             for line in lines if state == "connected"]
     if not done:
         raise SentinelError(" ".join(["there is nothing in %s that init put there." % os.path.dirname(at.settings[0])] + rest))

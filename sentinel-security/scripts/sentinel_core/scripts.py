@@ -10,9 +10,11 @@ from . import containers, detect
 from .common import Pattern, clean, is_within
 from .files import COPIES, copied
 from .outline import plain_name
-from .programs import INTERPRETERS, PRELOADS, RUNS_SCRIPT, SHELLS, TOOL_HOME, holds_command
-from .shell import (HOLE, MAX_CHOICES, OUTPUT, STDIN, Arg, Reader, Unreadable, as_cat, option_value, option_values, options, positional, printed,
+from .programs import CODE_OPTIONS, CURL_LONG, INTERPRETERS, LANGUAGES, PRELOADS, RUNS_SCRIPT, SHELLS, TOOL_HOME, WGET_LONG, escapes, held, holds_command
+from .sed import actions
+from .shell import (HOLE, MAX_CHOICES, NOWHERE, OUTPUT, STDIN, Arg, Reader, Unreadable, as_cat, first_words, option_value, option_values, options, positional, printed,
                     shell_options, told)
+from .system import DATABASES
 from .tasks import MAKEFILES, TASK_FILES, Makefile, package_scripts
 
 FETCHERS = {"curl", "wget", "http", "https", "xh", "aria2c", "axel", "lynx", "w3m", "links", "fetch"}
@@ -26,14 +28,22 @@ PRINTS = set("cat head tail tac sed awk gawk grep egrep fgrep rg sort uniq cut t
 # What `node server` and `python3 -m tools.a` make of a name.
 IMPLIED = (".py", "/__main__.py", "/__init__.py", ".js", "/index.js", ".mjs", ".ts", "/index.ts")
 FURTHER = Pattern(r"/(?:dev|proc/self)/fd/[1-9]\d*")        # what 3< FILE gives a program
-SHEBANG = Pattern(r"#!.*\b(python|node|perl|ruby|php|bun|deno|tsx|uv)")
+SHEBANG = Pattern(r"#!.*\b(python|node|perl|ruby|php|bun|deno|tsx|uv|awk|sed|expect|tclsh|Rscript|osascript|lua)")
+# sqlite's .read x, psql's \i x, mysql's source x: the rest is in another file.
+GOES_ON = Pattern(r"(?m)(?:^|[;|])[^\S\n]{0,99}:?(?:\.read|\\ir?|\\\.|source|so|load|@include)\s+[\"']?([^\s\"';]+)")
 MAX_FILE = 200_000
 MAX_READ = 600_000               # characters of all code that a command starts, and a thousand for each piece of it
 OR = "\x1e"                     # in the text of a draft: between what one shell and what another one would have written there
 # They do what a file, an option or their input says; a download there is code that nobody has read…
 OBEYS = {"crontab": "", "at": "f", "batch": "", "make": "f", "gmake": "f", "just": "f", "ninja": "f", "awk": "f", "gawk": "f", "mawk": "f",
          "sed": "f", "vim": "Ssu", "vi": "Su", "nvim": "Ssu", "emacs": "lq", "gdb": "x", "lldb": "s", "expect": "f", "tclsh": "", "R": "f",
-         "Rscript": "", "irb": "", "ghci": ""}
+         "Rscript": "", "irb": "", "ghci": "", "ex": "Su", "ed": "", **dict.fromkeys(LANGUAGES, "")}
+INPUT_IS_CODE = {"at", "batch", "crontab", "gdb", "lldb", "ex", "ed"}          # whatever else they are given
+# Programs that can start others from a language of their own: the options that name a file with it, and how many plain words may name one.
+OWN_SCRIPTS = {**{language: ("l" if language == "guile" else "", words) for language, words in LANGUAGES.items()},
+               "awk": ("f", 0), "gawk": ("f", 0), "mawk": ("f", 0), "sed": ("f", 0), "vim": ("Ssu", 0), "vi": ("Su", 0), "nvim": ("Ssu", 0), "ex": ("Su", 0),
+               "ed": ("", 0), "emacs": ("l", 0), "gdb": ("x", 0), "lldb": ("s", 0), "expect": ("f", 1), "tclsh": ("", 1), "psql": ("f", 0), "mysql": ("", 0),
+               "mariadb": ("", 0), "sqlite3": ("", 0), "dc": ("f", 9), "lftp": ("f", 0), "ftp": ("", 0), "sftp": ("b", 0)}
 # …and these change a service or a database with it.
 APPLIES = {"kubectl", "oc", "psql", "mysql", "mariadb", "sqlite3", "mongosh", "docker", "podman", "terraform", "ansible-playbook", "redis-cli"}
 # Programs that install or run what is behind an address, after one of these subcommands ("" for any).
@@ -72,28 +82,8 @@ gem install,sources
 asdf plugin,plugin-add
 gh extension
 """.strip().splitlines())}
-CURL_LONG = set("""abstract-unix-socket alt-svc aws-sigv4 cacert capath cert cert-type ciphers config connect-timeout
-connect-to continue-at cookie cookie-jar create-file-mode crlfile curves data data-ascii data-binary data-raw
-data-urlencode delegation dns-interface dns-ipv4-addr dns-ipv6-addr dns-servers doh-url dump-header egd-file engine
-etag-compare etag-save expect100-timeout form form-string ftp-account ftp-alternative-to-user ftp-method ftp-port
-happy-eyeballs-timeout-ms haproxy-clientip header hostpubmd5 hostpubsha256 hsts interface ipfs-gateway json
-keepalive-cnt keepalive-time key key-type krb libcurl limit-rate local-port login-options mail-auth mail-from mail-rcpt
-max-filesize max-redirs max-time netrc-file noproxy oauth2-bearer output output-dir parallel-max pass pinnedpubkey
-preproxy proto proto-default proto-redir proxy proxy-cacert proxy-capath proxy-cert proxy-cert-type proxy-ciphers
-proxy-crlfile proxy-header proxy-key proxy-key-type proxy-pass proxy-pinnedpubkey proxy-service-name
-proxy-tls13-ciphers proxy-tlsauthtype proxy-tlspassword proxy-tlsuser proxy-user proxy1.0 pubkey quote random-file range
-rate referer request request-target resolve retry retry-delay retry-max-time sasl-authzid service-name socks4 socks4a
-socks5 socks5-gssapi-service socks5-hostname speed-limit speed-time stderr telnet-option tftp-blksize time-cond tls-max
-tls13-ciphers tlsauthtype tlspassword tlsuser trace trace-ascii trace-config unix-socket upload-file url url-query user
-user-agent variable write-out""".split())
-WGET_LONG = set("""append-output output-file input-file base config execute tries output-document start-pos timeout
-dns-timeout connect-timeout read-timeout wait waitretry quota bind-address limit-rate restrict-file-names user password
-use-askpass cut-dirs directory-prefix default-page http-user http-password proxy-user proxy-password referer header
-max-redirect user-agent load-cookies save-cookies post-data post-file method body-data body-file certificate
-certificate-type private-key private-key-type ca-certificate ca-directory crl-file level accept reject accept-regex
-reject-regex domains exclude-domains follow-tags ignore-tags include-directories exclude-directories""".split())
-
-
+# An option of an interpreter that may have its value in the next word, for all that is known here: then the script comes after that.
+MAY_TAKE = Pattern(r"--(?!no-|trace-|inspect|watch|test|enable-|expose|preserve-|experimental-|allow-|unstable|hot|quiet|verbose)[\w-]+")
 # Options of make and npm that take a value.
 TASK_VALUES = {"directory", "file", "makefile", "include-dir", "eval", "prefix", "cwd", "dir", "filter", "workspace", "concurrency", "scope"}
 WORKSPACES = Pattern(r"turbo|lerna|workspaces?|-[wCFr]|--(?:prefix|cwd|dir|filter|recursive|workspaces?)(?:=.*)?")
@@ -103,6 +93,7 @@ class Scripts:
     """Part of Rules: what interpreters, downloads and freshly written files would run."""
 
     nested, understood = 0, frozenset()        # how much was read inside the command, and what of it is done
+    file = None                                # the script that is read next, when a program starts it by its name
 
     def too_much(self, text, depth):
         """Scripts start scripts. Reading goes on up to this much; a person has to look at what comes after it."""
@@ -123,23 +114,34 @@ class Scripts:
         def judge(text):
             self.language(text, language, depth, args, run)
         args = run.args
+        if prog in CODE_OPTIONS:                               # rake -e CODE
+            for text in [t for a in option_values(args, *CODE_OPTIONS[prog][1:]) for t in a.texts]:
+                self.language(text, CODE_OPTIONS[prog][0], depth)
+        if prog in OWN_SCRIPTS:
+            self.own_language(run, prog, files, depth, reader)
         if prog not in INTERPRETERS and prog != "eval":
             if "/" in run.path and not run.dynamic:            # ./x.sh or /tmp/x
                 language = None
-                self.script(Arg(run.path), judge, run, files, reader)
+                self.script(Arg(run.path), judge, run, files, reader, True)
             return
         shell = prog in SHELLS or prog in ("source", ".", "eval")
         language, (kind, given) = "sh" if shell else prog, ("code", run.args) if prog == "eval" else told(prog, run.args)
         own = run.args[:len(run.args) - len(given)] if kind == "file" else run.args
         args = given[1:] if kind == "file" and (given[1:] or prog in SHELLS) else None            # `source x.sh` leaves $1 as it was
         if kind == "input" and prog in SHELLS:                 # sh -s a b
-            args = shell_options(run.args)[1]
-        names = [a for a in option_values(own, *PRELOADS.get(prog, ("", ""))) if shell or a.text.startswith((".", "/"))]      # node -r ./x.js y.js
+            args = shell_options(run.args, prog)[1]
+        names = [a for a in option_values(own, *PRELOADS.get(prog, ("", ""))) if shell or prog == "R" or a.text.startswith((".", "/"))]      # node -r ./x.js y.js
         hidden, sources, within = None, [], []                 # code nobody can read, the runs that print the code, and those that print a part
+        perhaps = []                                           # code behind a word that may be the value of an option nobody knows here
         if kind == "file":
             names += given[:1]
+            if not shell and own and MAY_TAKE.fullmatch(own[-1].text):
+                names += [given[k + 1] for k in first_words(given[1:])]
+                perhaps = [t for a in option_values(given[1:], *INTERPRETERS[prog][:2]) for t in a.texts]
         elif kind == "module":
             names += self.module(given, files, reader)
+            if given and given[0].text in ("pdb", "IPython", "ipdb", "pudb"):         # python -m pdb -c CODE x.py
+                perhaps = [t for a in option_values(given[1:], "c", "command") for t in a.texts] + [run.stdin or ""]
         elif kind == "input":
             names += [] if any(FURTHER.fullmatch(a.text) for a in run.reads) else run.reads
             within = run.subs if HOLE in (run.stdin or "") else []
@@ -163,11 +165,43 @@ class Scripts:
             if "://" in a.text:
                 self.to_urls([a], "exec")
             elif a.text != OUTPUT:
-                self.script(a, judge, run, files, reader)
+                self.script(a, judge, run, files, reader, kind == "file" and a is given[0])
         if not shell:
             fed = self.unseen(run.feeds()) is not None
-            for text in [t for a in given for t in a.texts] if kind == "code" else [run.stdin] if kind == "input" and run.stdin else []:
+            for text in [t for a in given for t in a.texts] if kind == "code" else [run.stdin] if kind == "input" and run.stdin else perhaps:
                 self.code(text, depth, prog, fed)
+
+    def own_language(self, run, prog, files, depth, reader):
+        """awk -f x.awk, psql < x.sql: what a program of this session's making tells one that has a language of its own."""
+        def judge(text):
+            self.language(text, prog, depth)
+            for name in GOES_ON.findall(text)[:20]:
+                self.script(Arg(name), judge, run, files, reader)
+        letters, words = OWN_SCRIPTS[prog]
+        named = list(option_values(run.args, letters, "file script source eval load init-file batch")) + positional(run.args, letters)[:words]
+        told_here = "\n".join(t for a in run.args for word in a.texts for t in held(word))
+        for a in named + run.reads + [Arg(name) for name in GOES_ON.findall(told_here)[:20]]:
+            if not STDIN.fullmatch(a.text):
+                self.script(a, judge, run, files, reader)
+        if any(STDIN.fullmatch(a.text) for a in named) or not named:
+            for text in [run.stdin] if run.stdin else [t for r in run.pipe_from for t in printed(r) or ()]:
+                judge(text)
+
+    def own_text(self, text, prog, depth):
+        """What a program for one of these does besides its own work: it starts others, writes files, deletes data."""
+        file, self.file = self.file, None                       # that is the name of this text, and not of the commands in it
+        for letter, command in actions(text) if prog == "sed" else [("e", c) for c in escapes(text)] if prog not in LANGUAGES else ():
+            if letter in "es" and command:
+                self.shell(command, depth + 1)
+            if letter == "s":
+                self.ask_command("unreadable", "The code this runs is only known when it runs", "Write the command out in full.")
+        self.file = file
+        if prog == "sed":
+            self.sed_files(text, self.at)
+        elif prog in DATABASES:
+            self.changes_data(text)
+        else:
+            self.code(text, depth, "awk" if prog.endswith("awk") else prog)
 
     def module(self, given, files, reader):
         """The files of this session that `python -m NAME` runs."""
@@ -180,7 +214,7 @@ class Scripts:
     def of_this_session(self, files):
         return {*self.drafts, *self.copies, *files, *self.ctx.session.get("wrote", {})}
 
-    def script(self, arg, judge, run, files, reader):
+    def script(self, arg, judge, run, files, reader, by_name=False):
         """A file that is run; `judge` gets its text. Where a part of its name is only known when it runs, the files of this session
         that fit the rest are read."""
         if arg.dynamic and not TOOL_HOME.fullmatch(arg.text) and (nothing_else(arg) or not run.subs) or re.match(r"/dev/fd/\d", arg.text):
@@ -194,9 +228,9 @@ class Scripts:
             if rest != text and "/" in rest:
                 paths += [p for p in known if p.endswith(rest[rest.index("/"):])]
             elif arg.glob:
-                paths += [p for p in known if any(fnmatch.fnmatchcase(p, self.absolute(text, cwd or "/")) for cwd in reader.cwds)]
+                paths += [p for p in known if any(fnmatch.fnmatchcase(p, self.absolute(text, cwd or NOWHERE)) for cwd in reader.cwds)]
         for path in dict.fromkeys(paths):
-            self.written_code(path, files, judge)
+            self.written_code(path, files, judge, by_name and not run.remote)
 
     def unseen(self, upstream):
         """The first download or decoder among these runs: nobody has seen what comes out of it."""
@@ -219,11 +253,11 @@ class Scripts:
         feeds = run.feeds()
         if feeds and prog in OBEYS:
             named = list(option_values(run.args, OBEYS[prog], "file script source eval load")) if OBEYS[prog] else []
-            if prog in ("at", "batch", "crontab") or any(v.dynamic or v.text in ("-", "/dev/stdin") for v in named) \
-                    or not OBEYS[prog] and not any(not w.dynamic and w.text != "-" for w in positional(run.args)):
+            if prog in INPUT_IS_CODE or any(v.dynamic or v.text in ("-", "/dev/stdin") for v in named) \
+                    or prog == "expect" and any(w.text == "-" for w in run.args) or not OBEYS[prog] and not any(not w.dynamic and w.text != "-" for w in positional(run.args)):
                 self.unread(feeds, "makes %s run it" % prog)
         elif feeds and prog in APPLIES and self.unseen(feeds) is not None and (
-                run.subs or not any(option_value(run.args, x, y) for x, y in (("e", "execute"), ("c", "command")))):
+                run.subs or option_value(run.args, "ec", "execute command", "hUdpufnvoPD") is None):
             self.ask_command("downloaded-code", "This hands something to %s that was downloaded or decoded a moment ago, and nobody has read it"
                              % prog, "Save it to a file and read it first.")
         verbs = FROM_URL.get(prog)
@@ -266,6 +300,8 @@ class Scripts:
         self.understood |= {case}
         if language in SHELLS:
             self.shell(text, depth + 1, args, run)
+        elif language in OWN_SCRIPTS:
+            self.own_text(text, language, depth)
         else:
             self.code(text, depth + 1, language)
 
@@ -280,8 +316,9 @@ class Scripts:
             self.stops_reading("This runs %s, which is longer than SENTINEL reads" % clean(path, 90))
         return text[:MAX_FILE]
 
-    def written_code(self, path, files, judge):
-        """A file that this session wrote or downloaded is read before something runs what is in it; `judge` gets its text."""
+    def written_code(self, path, files, judge, by_name=False):
+        """A file that this session wrote or downloaded is read before something runs what is in it; `judge` gets its text.
+        `by_name`: it knows where it lies, by $0 or __file__."""
         wrote = self.ctx.session.get("wrote", {})
         origin = self.copies.get(path) or wrote.get(path) or ""
         if origin.startswith("net:"):
@@ -294,7 +331,9 @@ class Scripts:
             text = self.drafts[path] if path in self.drafts else self.text_of(path)
             if text is not None:
                 for reading in text.split(OR):
+                    self.file = path if by_name else None
                     judge(reading)
+                    self.file = None
             elif path in self.drafts:
                 self.ask_command("unreadable", "This writes a script and runs it in the same step", "Write it first, then run it.")
         else:
@@ -308,13 +347,16 @@ class Scripts:
 
     def runs_task(self, run, prog, files, reader, depth):
         """make and npm run do what a file in the project says. What this session wrote or downloaded of it is read first."""
-        known, words = self.of_this_session(files), [w.text for w in positional(run.args, "CfIoWEw", TASK_VALUES)]
+        known, words = self.of_this_session(files), [w.text for w in positional(
+            [a for b, a in zip([Arg("")] + run.args, run.args) if not (re.fullmatch(r"-\w*[jl]", b.text) and re.fullmatch(r"[\d.]+", a.text))],      # make -j 8
+            "CfIoWE", TASK_VALUES)]
         if TASK_FILES[prog] != MAKEFILES:
+            words = [w.text for w in run.args if not w.text.startswith("-")]          # no script is named like the value of an option
             # Any of them may be meant: a script starts those of other packages. Nobody is asked about one that is not needed here.
             anywhere = any(WORKSPACES.fullmatch(text) for text in [prog] + run.words())
             for path in sorted(p for p in known if os.path.basename(p) in TASK_FILES[prog]):
                 folder = os.path.dirname(path)
-                if anywhere or self.drafts.get(path, "") is not None or any(is_within(cwd or "/", folder) for cwd in reader.cwds):
+                if anywhere or self.drafts.get(path, "") is not None or any(is_within(cwd or NOWHERE, folder) for cwd in reader.cwds):
                     self.written_code(path, files, lambda text: self.tasks(package_scripts, (text, words), folder, depth))
             return
         given = {name: value.text for name, value in run.env.items()}
@@ -322,9 +364,9 @@ class Scripts:
             given[name.rstrip(":+?")] = value
             if holds_command(value):
                 self.shell(value, depth + 1)
-        goals, folder = [w for w in words if "=" not in w], option_value(run.args, "C", "directory") or Arg(".")
+        goals, folder = [w for w in words if "=" not in w], Arg(os.path.join(".", *(v.text for v in option_values(run.args, "C", "directory"))))
         names = [v.text for v in option_values(run.args, "f", "file makefile")] or list(MAKEFILES)
-        for base in [self.absolute(folder.text, cwd or "/") for cwd in reader.cwds]:
+        for base in [self.absolute(folder.text, cwd or NOWHERE) for cwd in reader.cwds]:
             def load(name):
                 path, found = self.absolute(name, base), []
                 if path in known:
@@ -373,7 +415,7 @@ class Scripts:
             self.drafts[path] = OR.join(both) if 0 < len(both) <= MAX_CHOICES else None
 
     def places_of(self, targets, reader):
-        return [self.absolute(text, cwd or "/") for t in targets for text in t.texts if not re.search("[$%s]" % HOLE, text) for cwd in reader.cwds]
+        return [self.absolute(text, cwd or NOWHERE) for t in targets for text in t.texts if not re.search("[$%s]" % HOLE, text) for cwd in reader.cwds]
 
     def note_download(self, run, prog, reader, files):
         """Which files hold something from the network, so that running them is noticed."""

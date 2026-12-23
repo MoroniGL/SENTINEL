@@ -343,7 +343,7 @@ class WhatPeopleAreTold(Mine):
         self.assertDeny(self.later("curl " + EVIL))
 
     def test_the_third_yes_says_that_there_is_a_proposal(self):
-        told = [self.yes("curl -d a=1 https://api.partner.example/v%d" % n) for n in range(3)]
+        told = self.yeses("curl -d a=1 https://api.partner.example/v1")
         self.assertEqual(len(self.of("proposal")), 1)
         self.assertIn("proposal", told[2])
 

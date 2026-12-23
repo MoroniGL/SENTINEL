@@ -7,32 +7,47 @@ import shlex
 from itertools import islice
 from types import SimpleNamespace
 
-from . import detect, places, project, repository, seen
+from . import chat, detect, places, project, repository, seen
 from .common import Pattern, clean, is_within, read_text
 from .context import nice_path, opaque
-from .programs import TEXT
-from .scripts import CURL_LONG, WGET_LONG
-from .shell import HOLE, SHELLS, Arg, in_container, option_value, option_values, options, positional, skip_options
+from .programs import CURL_LONG, TEXT, WGET_LONG, words_of
+from .shell import HOLE, NOWHERE, SHELLS, Arg, after_verb, first_words, in_container, option_value, option_values, options, positional, printed, skip_options
 from .system import GIT_STARTS
 
 CURL_SEND = {"d", "F", "T", "data", "data-ascii", "data-binary", "data-raw", "data-urlencode", "form", "form-string",
              "json", "upload-file", "url-query"}
+CURL_QUERY = {"d", "data", "data-ascii", "data-binary", "data-urlencode", "url-query"}         # part of the address with -G
 # `go install X` compiles and installs X. These hosts are where most Go tools come from.
 GO_HOSTS = {"golang.org", "google.golang.org", "gopkg.in", "k8s.io", "sigs.k8s.io", "go.uber.org", "honnef.co", "mvdan.cc", "gotest.tools",
             "github.com", "gitlab.com", "cloud.google.com", "go.mongodb.org", "go.opentelemetry.io", "entgo.io", "gorm.io", "connectrpc.com"}
 
 
+# The words with which a package manager fetches what is named after them, and those of them after which only the first word is a name.
+FETCHES_BY = {name: words_of("(?:%s)" % verbs) for names, verbs in (
+    ("npm pnpm yarn bun", "(?:global~|workspace~[^-\\s]\\S*~)?(?:install|i|add|a|x|dlx|exec|create|c|init|link|ln)"), ("pip", "install|download|wheel"),
+    ("pipx", "install|inject|run"), ("uv", "(?:pip~|tool~)?(?:install|add|x|download)|tool~run"), ("uvx npx bunx pnpx", "(?:tool~)?(?:run|install)"),
+    ("gem", "install|i|fetch|exec"), ("cargo", "add|install|binstall"), ("go", "get|install|run"), ("brew", "(?:cask~)?(?:install|reinstall|tap)"),
+    ("composer", "(?:global~)?(?:require|create-project)")) for name in names.split()}
+FIRST_ONLY = {"x", "dlx", "exec", "create", "c", "init", "run", "create-project"}
 # More programs that install or run something by its name alone, and the words before the name. What only serves a chosen collection, as
 # apt does, is not here: an attacker has nothing to put there, and its names are everybody's.
-BY_NAME = {name: Pattern("(?:%s) " % verbs if verbs else "") for names, verbs in (
-    ("poetry pdm", "add"), ("pipenv", "install"), ("pixi", "(?:global )?(?:add|install)|exec"), ("conda mamba micromamba", "install|create|update"), ("easy_install cpan cpanm yay paru", ""),
-    ("nix", "run|shell|develop|build|profile (?:install|add)|flake (?:init|new)"), ("bundle", "add"), ("deno", "add|install|run|x"), ("dotnet", "add(?: \\S+)? package|package add|tool (?:install|update|execute|exec)|new install"),
-    ("nuget luarocks cabal stack opam volta conan choco scoop snap flatpak", "install"), ("vcpkg", "install|add port"), ("winget", "install|add"),
-    ("asdf mise", "(?:plugins? )?(?:add|install|use|x|exec)"), ("dart flutter", "pub (?:add|global activate)"), ("pub", "add|global activate"),
-    ("mix", "(?:archive|escript)\\.install(?: hex)?"), ("swift", "package add-dependency"), ("helm", "install|upgrade|pull|template|plugin install"),
+BY_NAME = {name: words_of("(?:%s)" % verbs) if verbs else None for names, verbs in (
+    ("poetry pdm", "add"), ("rye", "add|install"), ("pipenv", "install"), ("pixi", "(?:global~)?(?:add|install)|exec"),
+    ("conda mamba micromamba", "(?:env~)?(?:install|create|update)"), ("easy_install cpan cpanm yay paru nix-env nix-shell", ""),
+    ("nix", "run|shell|develop|build|profile~(?:install|add)|flake~(?:init|new)"), ("bundle", "add"), ("deno", "add|install|run|x"),
+    ("dotnet", "add(?:~[^-\\s]\\S*)?~package|package~add|tool~(?:install|update|execute|exec)|new~install"),
+    ("nuget luarocks cabal stack opam volta conan choco scoop snap flatpak bower jspm apm expo", "install"), ("vcpkg", "install|add~port"),
+    ("winget", "install|add"), ("lerna nx ng rush astro shadcn", "add"), ("nuxi nuxt", "module~add"),
+    ("asdf mise", "(?:plugins?~)?(?:add|install|use|x|exec)"), ("dart flutter", "pub~(?:add|global~activate)"), ("pub", "add|global~activate"),
+    ("mix", "(?:archive|escript)\\.install(?:~hex)?"), ("swift", "package~add-dependency"), ("helm", "install|upgrade|pull|template|plugin~install"),
     ("krew", "install")) for name in names.split()}
 # …and in code: install.packages("x") of R, Pkg.add("x") of Julia.
 IN_CODE = Pattern(r"\b(?:install\.packages|install_\w+|BiocManager::install|pak|Pkg\.add)\(\s*(?:c\(|\[)?\s*[\"']([\w./-]{1,100})[\"']")
+PKG_SET = words_of("pkg~set")
+# What gh is told: an address of the API, a repository to use, something to write, something that gives access.
+GH = {"api": words_of("api"), "names": words_of("repo~(?:clone|fork|view|sync)|extensions?~install|ext~install"),
+      "writes": words_of("[a-z-]+~(?:create|new|comment|edit|upload|review|set|close|fork|sync|rename)"),
+      "access": words_of("repo~(?:delete|edit|deploy-key)|(?:ssh|gpg)-key~add|secret~(?:set|delete|remove)|ruleset~delete|auth~(?:refresh|login)|alias~set")}
 EDITORS = {"code", "code-insiders", "codium", "cursor", "windsurf", "positron"}
 
 
@@ -44,8 +59,13 @@ def fetches(run, urls):
 # Settings of the project that git would bring back to an older state, or take away.
 GIT_UNDOES = {"checkout", "restore", "rm", "mv", "stash", "reset"}
 GIT_TALKS = {"push", "send-pack", "fetch", "pull", "ls-remote", "lfs", "subtree"}
+# Letters of these with a value in the next word. The same ones stand alone elsewhere: git diff -b.
+GIT_LETTERS = {"push": "o", "fetch": "jo", "pull": "sXjo", "ls-remote": "o", "subtree": "Pmb", "lfs": "IX", "init": "b", "worktree": "bB",
+               "archive": "o", "format-patch": "ov"}
 # Options with their value in the next word: git's own, and those of the commands that talk to a remote.
 GIT_OWN = ("git-dir", "work-tree", "namespace", "config-env", "config", "template")
+NETCAT_LONG = {"exec", "sh-exec", "lua-exec", "output", "append-output", "hex-dump", "delay", "idle-timeout", "wait", "source", "source-port", "proxy",
+               "proxy-type", "proxy-auth", "allow", "allowfile", "deny", "denyfile", "max-conns"}
 GIT_REMOTE = ("push-option", "receive-pack", "exec", "repo", "depth", "deepen", "jobs", "shallow-since", "shallow-exclude", "refmap", "upload-pack",
               "server-option", "negotiation-tip", "strategy", "strategy-option", "prefix", "message")
 LEFT_OUT = Pattern(r":(?:[!^]|\(exclude\))")          # git add . ':!secrets'
@@ -59,7 +79,13 @@ class Network:
         names = {n for n, _ in opts}
         urls = words + [v for n, v in opts if n == "url" and v is not None]
         method = next((v.text.upper() for n, v in opts if n in ("X", "request") and v is not None), "GET")
-        sends = bool(names & CURL_SEND) or method not in ("GET", "HEAD", "OPTIONS") or bool(detect.find_secret(" ".join(run.words()))) \
+        given = [(n, v) for n, v in opts if n in CURL_SEND]
+        asks = given and (bool(names & {"G", "get"}) or names & CURL_SEND == {"url-query"}) and all(
+            n in CURL_QUERY and v is not None and not re.match(r"[^=]*@" if n in ("data-urlencode", "url-query") else "@", v.text) for n, v in given)
+        if asks:                                     # curl -G -d q=a https://h/ asks for https://h/?q=a
+            query = "&".join(v.text for _, v in given)
+            urls = [Arg([t + "?&"["?" in t] + query for t in u.texts], u.dynamic or any(v.dynamic for _, v in given)) for u in urls]
+        sends = bool(given) and not asks or method not in ("GET", "HEAD", "OPTIONS") or bool(detect.find_secret(" ".join(run.words()))) \
             or (run.pipe_from and any(v is not None and v.text in ("@-", "-", "@/dev/stdin") for _, v in opts))
         if names & {"K", "config"}:
             self.ask_command("net-unknown", "Where this goes is written in a file that curl reads")
@@ -87,8 +113,10 @@ class Network:
         if "i" in names or "input-file" in names:
             self.ask_command("net-unknown", "Where this goes is written in a file that wget reads")
         for n, v in opts:
-            if n in ("O", "output-document", "P", "directory-prefix") and v is not None and v.text != "-":
+            if n in ("O", "output-document") and v is not None and v.text != "-":
                 self.write_target(v, reader)
+            elif n in ("P", "directory-prefix") and v is not None:
+                self.write_inside(v, reader)
         if not names & {"O", "output-document", "P", "directory-prefix", "spider"}:
             self.write_inside(None, reader)
         if "no-check-certificate" in names:
@@ -113,12 +141,17 @@ class Network:
         self.to_urls(urls, "send" if sends else fetches(run, ()))
 
     def raw_connection(self, run, prog):
-        words = positional(run.args, "wpsqXxiIeco" if prog != "telnet" else "")
-        if any(re.fullmatch(r"-[a-zA-Z]*[ec]|--exec|--sh-exec", a.text) for a in run.args) and prog in ("nc", "ncat", "netcat") \
-                or prog == "socat" and re.search(r"(?i)\b(?:exec|system|pty)\b", " ".join(run.words())):
+        netcat = prog in ("nc", "ncat", "netcat")
+        opts, words = options(run.args, "wpsqXxiIecoPTVOWmMgG", NETCAT_LONG) if netcat else ([], positional(run.args, ""))
+        told = {n for n, _ in opts}
+        if told & {"e", "c", "exec", "sh-exec", "lua-exec"} or prog == "socat" and re.search(r"(?i)\b(?:exec|system|pty)\b", " ".join(run.words())):
             self.add("deny", "remote-control", "This hands a shell to whoever is on the other side")
-        if any(re.fullmatch(r"-[a-zA-Z]*l[a-zA-Z]*|--listen", a.text) for a in run.args):
+        if told & {"l", "listen"}:
             return self.ask_command("remote-control", "This opens a port and waits for a connection")
+        socket = next((m.group(1) for w in words[:2] for m in [re.match(r"(?i)(?:unix[\w-]*:)(.+)" if not netcat else r"(.*/.*)", w.text)] if m), None)
+        if socket or "U" in told:
+            return self.ask_command("net-unknown", "This talks to the program behind %s, and SENTINEL cannot read what it is told" % clean(socket or "a socket", 60))
+        how = fetches(run, ()) if "z" in told else "send"          # nc -z: is the port open?
         for w in words[:2] if prog == "socat" else words[:1]:
             m = re.search(r"(?:(?:tcp|udp|openssl|ssl)[\w-]*:)?(?:[\w.-]+@)?((?:[0-9a-f]*:){2,7}[0-9a-f.]*|[\w.-]+|\[[0-9a-f:]+\])", w.text, re.I)
             if w.dynamic:
@@ -126,8 +159,13 @@ class Network:
             elif m and not (prog == "socat" and w.text.lower().startswith(("-", "stdio", "file", "open"))):
                 h = detect.normal_host(m.group(1).strip("[]"))
                 if h:
-                    self.host(h, "send")
+                    self.host(h, how)
         return None
+
+    def p_logger(self, run, reader):
+        """A line for the system log, of another machine perhaps."""
+        for value in option_values(run.args, "nh", "server"):
+            self.remote_hosts([value], bare=True)
 
     def raw_shell(self, run, host, reader):
         if run.prog in SHELLS or any(r.prog in SHELLS and "-i" in r.words() for r in reader.runs):
@@ -141,15 +179,28 @@ class Network:
     def p_ssh(self, run, reader):
         opts, words = options(run.args, "BbcDEeFIiJLlmOopQRSWw")
         login = next((v for n, v in opts if n == "l" and v is not None and not v.dynamic), None)
-        for w in words[:1]:
+        for w in words[:1 + any(n == "P" for n, _ in opts)]:                   # -P TAG, and -P alone in older versions
             named = login is not None and "@" not in w.text
             self.remote_hosts([Arg([login.text + "@" + t for t in w.texts], w.dynamic) if named else w], bare=True)
+        self.ssh_options(opts)
+
+    def ssh_options(self, opts):
+        """Options that lead to another machine than the one whose name stands in the command: -o HostName=…, -J, -W, or a list of settings."""
         for n, v in opts:
-            if n == "J" and v is not None:
-                self.remote_hosts([Arg(t, v.dynamic) for t in v.text.split(",")], bare=True)
+            if v is None or n not in "oJWF":
+                continue
+            name, _, value = {"J": "proxyjump", "W": "hostname", "F": "settings"}.get(n, ""), "", v.text
+            if n == "o":
+                name, value = (re.split(r"\s*[=\s]\s*", v.text.strip(), maxsplit=1) + [""])[:2]
+            if name.lower() in ("proxyjump", "hostname") and value.lower() != "none":
+                self.remote_hosts([Arg(t, v.dynamic) for t in value.split(",")], bare=True)
+            elif name == "settings" and value != "none" and not is_within(self.absolute(value), os.path.join(self.ctx.home, ".ssh")) and value != "/dev/null":
+                self.ask_command("net-unknown", "The settings in %s decide where this connects to" % clean(value, 60))
 
     def p_sftp(self, run, reader):
-        self.remote_hosts(positional(run.args, "BbcDFiJloPRSsX")[:1], bare=True)
+        opts, words = options(run.args, "BbcDFiJloPRSsX")
+        self.remote_hosts(words[:1], bare=True)
+        self.ssh_options(opts)
 
     def p_mosh(self, run, reader):
         self.remote_hosts(positional(run.args, "p", ("ssh", "port", "server", "client"))[:1], bare=True)
@@ -160,6 +211,7 @@ class Network:
     def p_scp(self, run, reader):
         opts, words = options(run.args, "cFiJloPSDX")
         self.remote_hosts(words)
+        self.ssh_options(opts)
         self.copied_here(words, opts if any(n == "r" for n, _ in opts) else [], reader)
 
     def p_rsync(self, run, reader):
@@ -183,30 +235,25 @@ class Network:
 
     def p_gh(self, run, reader):
         """GitHub's own program: which repository it writes to."""
-        words = [w.text for w in positional(run.args, "RHXfFbtBlamq", ("repo", "body", "title", "field", "raw-field", "method", "header", "input", "jq", "body-file"))]
-        repo = option_value(run.args, "R", "repo")
-        names = [repo.text] if repo is not None else []
-        if words[:1] == ["api"]:
-            names += re.findall(r"repos/([\w.-]+/[\w.-]+)", " ".join(words[1:]))
-        elif words[:2] in (["repo", "clone"], ["repo", "fork"], ["repo", "view"], ["repo", "sync"], ["extension", "install"]):
-            names += [w.removesuffix(".git") for w in words[2:3] if "/" in w]
-        method = option_value(run.args, "X", "method")
-        writes = words[:1] == ["api"] and (method is not None and method.text.upper() != "GET" or any(
-            re.match(r"-[fF]|--(?:raw-)?field|--input", a.text) for a in run.args)) or set(words[1:2]) & {
-                "create", "comment", "edit", "upload", "review", "set", "close", "fork", "sync", "rename"}
+        first = {kind: [(verb, [rest[k].text for k in first_words(rest)]) for verb, rest in after_verb(run.args, rx)] for kind, rx in GH.items()}
+        paths = " ".join(w for _, words in first["api"] for w in words)
+        names = [v.text for v in option_values(run.args, "R", "repo")] + re.findall(r"repos/([\w.-]+/[\w.-]+)", paths)
+        names += [w.removesuffix(".git") for _, words in first["names"] for w in words if "/" in w]
+        method = next(option_values(run.args, "X", "method"), None)
+        writes = bool(first["writes"] or first["api"] and (method is not None and method.text.upper() != "GET" or any(
+            re.match(r"-[fF]|--(?:raw-)?field|--input", a.text) for a in run.args)))
+        extension = any(verb == "install" for verb, _ in first["names"])
         if writes:
             self.sends.append("api.github.com")
         for name in names:
             link = "link:github.com/" + "/".join(name.lower().split("/")[-2:])
-            self.use(link, bool(writes) or words[:1] == ["extension"])
-            if words[:1] == ["extension"]:
+            self.use(link, writes or extension)
+            if extension:
                 self.package(name.lower())
             self.blocked(link, "send" if writes else "read")
-        if words[:2] in (["repo", "delete"], ["repo", "edit"], ["repo", "deploy-key"], ["ssh-key", "add"], ["gpg-key", "add"], ["secret", "set"],
-                         ["secret", "delete"], ["ruleset", "delete"], ["auth", "refresh"], ["auth", "login"], ["alias", "set"]) and (
-                words[1] != "edit" or "--visibility" in " ".join(run.words())):
-            self.ask_command("access-grant", "This changes who or what has access on GitHub (gh %s)" % clean(" ".join(words[:2]), 40))
-        if words[:1] == ["api"] and re.search(r"/(?:collaborators|keys|hooks|secrets|teams|invitations|transfer|rulesets|protection)\b", " ".join(words)) and writes:
+        if any(verb != "edit" or "--visibility" in " ".join(run.words()) for verb, _ in first["access"]):
+            self.ask_command("access-grant", "This changes who or what has access on GitHub (gh … %s)" % first["access"][0][0])
+        if writes and re.search(r"/(?:collaborators|keys|hooks|secrets|teams|invitations|transfer|rulesets|protection)\b", paths):
             self.ask_command("access-grant", "This changes who or what has access on GitHub")
 
     def p_open(self, run, reader):
@@ -244,15 +291,19 @@ class Network:
 
     def login(self, user, host, why=""):
         """An account on another machine. When the person typed exactly user@host in the chat, sending something there is what they
-        want. The host of an e-mail address they typed is not enough."""
-        name = "%s@%s" % ((user or "").lower(), host)
-        typed = user and not places.is_local(host) and self.ctx.named_by_person("login:" + name)
+        want. The host of an e-mail address they typed is not enough. A name without a dot is one that they set up themselves, in
+        ~/.ssh/config or in their network, so it is enough that they spoke of a server with that name."""
+        name = "%s@%s" % (user.lower(), host) if user else host
+        typed = not places.is_local(host) and (user and self.ctx.named_by_person("login:" + name) or
+                                               not re.search(r"[.:]", host) and chat.spoke_of(self.ctx.session, host))
         if typed:
             self.sends.append(name)
         self.host(host, "read" if typed else "send", why)
 
     def name_lookup(self, run):
-        for w in positional(run.args, "bfkptxyqcCwWi"):
+        if run.prog == "dig" and option_value(run.args, "f", "", "bckpty") is not None:
+            self.ask_command("net-unknown", "The names that this looks up are written in a file")
+        for w in positional(run.args, "bckptyNRW"):              # dig -q NAME, and host -w NAME
             if w.dynamic:
                 self.sends.append(None)
                 self.ask_command("net-unknown", "This looks up a name built from data; that is a way to send it out")
@@ -264,11 +315,14 @@ class Network:
                         self.host(h, "send" if len(first) > 40 else "read")
 
     def p_openssl(self, run, reader):
-        target = option_value(run.args, "connect")
-        for n, a in enumerate(run.args):
-            if a.text == "-connect" and n + 1 < len(run.args):
-                target = run.args[n + 1]
-        if target is not None:
+        target = next((b for a, b in zip(run.args, run.args[1:]) if a.text == "-connect"), None)
+        # `echo | openssl s_client -connect HOST:443` looks at a certificate: nothing goes there but the word that ends it
+        quiet = any(a.text == "/dev/null" for a in run.reads) or bool(run.pipe_from) and all(
+            r.prog == "true" or r.prog == "echo" and not r.args or [t.strip() for t in printed(r) or ["?"]] in (["Q"], ["QUIT"], [""]) for r in run.pipe_from)
+        if target is not None and quiet and not any(a.dynamic for a in run.args):
+            for h in filter(None, (detect.host_of("https://" + t) for t in target.texts)):
+                self.host(h, "read")
+        elif target is not None:
             self.remote_hosts([Arg([t if ":" in t else t + ":" for t in target.texts], target.dynamic)])
 
     def p_git(self, run, reader):
@@ -310,7 +364,8 @@ class Network:
         elif verb == "send-email":
             self.p_mail(run, reader)
         elif verb == "remote" and rest and rest[0].text in ("add", "set-url"):
-            self.ask_command("settings-change", "This changes where git sends the project's code")
+            if not (len(rest) > 1 and self.typed_address(rest[-1])):
+                self.ask_command("settings-change", "This changes where git sends the project's code")
             self.git_urls(rest[1:], "send", "as a git remote")
         elif verb == "config" and any(GIT_STARTS.match(a.text) for a in rest) and len(rest) > 1 and not any(
                 n in ("get", "get-all", "get-regexp", "list", "l", "unset") for n, _ in opts):
@@ -322,7 +377,7 @@ class Network:
 
     def git_talks(self, verb, args, where):
         """push, fetch, pull: which address they use is written in the settings of the repository they run in."""
-        opts, words = options(args, "ojsXPm", GIT_REMOTE)
+        opts, words = options(args, GIT_LETTERS.get(verb, ""), GIT_REMOTE)
         if verb in ("lfs", "subtree"):                    # git lfs push origin main, git subtree add --prefix x URL main
             verb = words.pop(0).text if words else ""
             if verb not in GIT_TALKS and verb != "add":
@@ -330,10 +385,7 @@ class Network:
         push, names = verb in ("push", "send-pack"), {n for n, _ in opts}
         target = words[0] if words else next((v for n, v in opts if n == "repo" and v is not None), None)
         if push and target is not None and (target.dynamic or re.search(r"[^\w.-]", target.text)):
-            link = detect.link_key(target.text if "://" in target.text else "ssh://" + target.text.replace(":", "/", 1))
-            login = re.search(r"[\w.-]{1,64}@[\w.-]{1,255}", target.text)
-            named = [link, "host:" + link[5:].split("/")[0]] if link else []
-            if target.dynamic or not any(self.ctx.wanted(k) for k in named + (["login:" + login.group(0).lower()] if login else [])):
+            if not self.typed_address(target):
                 self.ask_command("push-address", "This pushes the code straight to an address, not to one of the project's remotes")
         for folder in where.cwds:
             repo = self.git_repository(where.run, folder) if folder else False
@@ -350,6 +402,14 @@ class Network:
                 remotes = target.texts if target is not None else [repo.default_remote(push)]
             for name in remotes:
                 self.git_urls([Arg(u) for u in repo.addresses(name, push)], "send" if push else "read")
+
+    def typed_address(self, target):
+        """Did the person name this git address to have it used?"""
+        link = detect.link_key(target.text if "://" in target.text else "ssh://" + target.text.replace(":", "/", 1))
+        login = re.search(r"[\w.-]{1,64}@[\w.-]{1,255}", target.text)
+        host = link[5:].split("/")[0] if link else ""
+        named = [link] + ["host:" + host] * places.one_owner(host) if link else []          # github.com is not whose it is
+        return not target.dynamic and any(self.ctx.wanted(k) for k in named + (["login:" + login.group(0).lower()] if login else []))
 
     def git_repository(self, run, folder):
         """The repository git uses in this folder: the one that --git-dir or GIT_DIR names, else the one the folder is in."""
@@ -382,7 +442,7 @@ class Network:
 
     def git_writes(self, verb, args, where):
         """What git makes outside its repository: a worktree, a new repository, an archive, patches."""
-        opts, words = options(args, "bBo", ("reason", "template", "separate-git-dir", "initial-branch", "object-format", "output", "output-directory",
+        opts, words = options(args, GIT_LETTERS.get(verb, ""), ("reason", "template", "separate-git-dir", "initial-branch", "object-format", "output", "output-directory",
                                             "format", "prefix"))
         folders = [v for n, v in opts if v is not None and (n in ("separate-git-dir", "output-directory") or n == "o" and verb == "format-patch")]
         files = [v for n, v in opts if v is not None and (n == "output" or n == "o" and verb == "archive")]
@@ -415,7 +475,7 @@ class Network:
             return                                        # only the index changes
         for a in rest:
             for cwd in where.cwds:
-                p = self.absolute(a.text, cwd or "/")
+                p = self.absolute(a.text, cwd or NOWHERE)
                 if self.holds_guard(p):
                     self.add("deny", "self-tamper", "This changes %s, which SENTINEL needs to work" % clean(a.text, 80))
                 elif os.path.basename(p) == ".claude" or places.is_settings(p):
@@ -451,11 +511,12 @@ class Network:
                 elif "://" in t:
                     self.to_urls([Arg(t, w.dynamic)], how)
 
-    def listed_packages(self, prog, words, run, reader):
+    def listed_packages(self, prog, run, reader):
         """An install takes the packages from the project's lists too, and a passage with orders may have talked the agent into putting one there."""
         verbs = {"cargo": ("build", "run", "test", "check", "bench", "install", "update"), "go": ("build", "run", "test", "get", "mod", "generate")}.get(
             prog, ("install", "i", "ci", "add", "update", "up", "upgrade", "sync", "lock", "require", "pip"))
-        if not seen.gave_orders(self.ctx.session) or not (words[:1] and words[0] in verbs or not words and prog in ("yarn", "pnpm", "bun")):
+        first = [run.args[k].text for k in first_words(run.args)]
+        if not seen.gave_orders(self.ctx.session) or not (set(first) & {*verbs} or not first and prog in ("yarn", "pnpm", "bun") or prog in BY_NAME):
             return
         folders = {self.absolute(v.text, c) for c in reader.cwds if c for v in option_values(run.args, "C", "prefix cwd dir")} | {c for c in reader.cwds if c}
         outside = [f for f in sorted(folders) if not is_within(f, self.ctx.root)]
@@ -465,9 +526,9 @@ class Network:
 
     def by_name(self, run, prog, reader):
         """The names that such a program is given. The value of an option among them does no harm: it only counts when a passage gave it."""
-        given = [a for a in run.args if a.text and not a.text.startswith("-")]
-        verbs = BY_NAME[prog].match(" ".join(a.text for a in given[:4]) + " ")
-        for a in given[len(verbs.group(0).split()):] if verbs else ():
+        found = [rest for _, rest in after_verb(run.args, BY_NAME[prog])] if BY_NAME[prog] else [run.args]
+        lists = list(option_values(run.args, "r" if prog == "pipenv" else "f" if "env" in run.words() else "", "file requirements"))        # conda env create -f x.yml
+        for a in [a for rest in found for a in rest if a.text and not a.text.startswith("-") and not any(a is v for v in lists)]:
             for t in a.texts:
                 forge = re.match(r"(github|gitlab|gh):([\w.-]+/[\w.-]+)", t)
                 if forge:
@@ -475,9 +536,9 @@ class Network:
                 elif re.match(r"(?:git\+)?\w+://", t):
                     self.to_urls([Arg(t.removeprefix("git+"), a.dynamic)], "exec")
                 elif not t.startswith((".", "/")):
-                    self.package(detect.normal_package(re.sub(r"^(?:npm|jsr|hex|nixpkgs|conda-forge)(?:::?|#)", "", t)))
-        if verbs:
-            self.listed_packages(prog, ["install"], run, reader)
+                    self.package(detect.normal_package(re.sub(r"^(?:(?:npm|jsr|hex|conda-forge)::?|(?:nixpkgs|nixos)[.#])", "", t)))
+        if found:
+            self.listed_packages(prog, run, reader)
 
     def installs(self, code):
         for name in IN_CODE.findall(code[:50_000]):
@@ -497,54 +558,55 @@ class Network:
 
     def install(self, run, prog, reader):
         """Package managers: the names, and where they would come from."""
-        words = [w for w in positional(run.args, "ciefrtwC", ("index-url", "extra-index-url", "registry", "find-links", "requirement", "constraint",
-                                                              "target", "python", "from", "with", "prefix", "package", "cwd", "dir", "filter",
-                                                              "workspace", "source", "git", "root", "path", "user-data-dir", "cache"))]
         for value in option_values(run.args, "ifrc" if prog in ("pip", "uv", "pipx") else "", "index-url extra-index-url registry find-links requirement "
-                                   "constraint source git index default-index override"):
+                                   "constraint source git index default-index override repository repository-url"):
             if "://" in value.text:
                 self.to_urls([Arg(value.text.replace("git+", "", 1), value.dynamic)], "exec")
         for value in option_values(run.args, "t" if prog == "pip" else "C" if prog in ("npm", "pnpm") else "", "target prefix root"):
             self.write_inside(value, reader)
-        if prog in ("npm", "pnpm") and [w.text for w in words[:2]] == ["pkg", "set"]:            # an edit of package.json by other means
-            fields = [re.match(r"(?:\w*[dD]ependencies|scripts)[.\[]+[\"']?([^=\"'\]]+)[\"']?\]?=(.*)", w.text, re.S) for w in words[2:]]
+        for _, given in after_verb(run.args, PKG_SET) if prog in ("npm", "pnpm") else ():            # an edit of package.json by other means
+            fields = [re.match(r"(?:\w*[dD]ependencies|scripts)[.\[]+[\"']?([^=\"'\]]+)[\"']?\]?=(.*)", w.text, re.S) for w in given]
             return self.write_path(self.absolute("package.json", reader.cwds[0]), "\n".join('"%s": "%s"' % m.groups() for m in fields if m))
-        self.listed_packages(prog, [w.text for w in words[:2]], run, reader)
-        runner = prog in ("npx", "uvx", "bunx", "pnpx", "pipx")
-        if words and words[0].text in ("pip", "tool") and prog == "uv":
-            words = words[1:]
-        if words and words[0].text == "global":
-            words = words[1:]
-        verbs = ("install", "i", "add", "get", "require", "x", "dlx", "exec", "create", "init", "run", "inject", "download", "wheel")
-        for value in option_values(run.args, "", "from with package"):          # uv run --with NAME x.py
-            for t in value.texts:
-                if not re.search(r"://|^[./]", t):
-                    self.package(detect.normal_package(t))
-        if words[:1] and words[0].text in ("create", "init") and prog in ("npm", "pnpm", "yarn", "bun"):          # npm create vite: create-vite
-            for w in words[1:2]:
-                self.package("create-" + detect.normal_package(w.text))
-        if runner and words and words[0].text in ("run", "install"):
-            words = words[1:]
-        elif not runner:
-            if not words or words[0].text not in verbs or words[0].text == "run" and (
-                    prog in ("npm", "pnpm", "yarn", "bun", "uv", "composer", "cargo") or prog == "go" and "@" not in " ".join(w.text for w in words)):
-                return
-            words = words[1:]
-        for t in [t for w in words[1:4] for t in w.texts] if runner or words[:1] and words[0].text in ("degit", "tiged", "giget", "skills") else ():
-            named = re.fullmatch(r"(?:(?:github|gh):)?([\w-]+/[\w.-]+?)(?:[#@/].*)?", t)            # npx degit owner/name
-            if named:
-                self.repository(named.group(1))
-        for w in (words[:1] if runner else words) + list(option_values(run.args, "", "from with package")):
-            for t in w.texts:
-                if "://" in t or t.startswith("github:"):
-                    self.to_urls([Arg(re.sub(r"^(?:[\w.-]+(?:\[[^\]]*\])?\s*@\s*)?(?:git\+)?|^github:/*", "", t) if not t.startswith("github:") else
-                                      "https://github.com/" + t[7:], w.dynamic)], "exec")
-                elif not t.startswith((".", "/", "-")):
-                    name = detect.normal_package(t)
-                    if name:
-                        self.package(name)
-                        host = name.split("/")[0]
-                        if prog == "go" and "." in host:
-                            self.use("host:" + host)
-                            if not places.under(host, GO_HOSTS) and any(x.text in ("install", "run") for x in run.args[:1]):
-                                self.host(host, "exec")
+        self.listed_packages(prog, run, reader)
+        lists = list(option_values(run.args, "rcb", "requirement requirements constraint constraints overrides")) if prog in ("pip", "uv") else []
+        found, runner = list(after_verb(run.args, FETCHES_BY[prog])), prog in ("npx", "uvx", "bunx", "pnpx")
+        if runner:
+            found = found + [("run", run.args)]
+        for verb, given in found:
+            words = [w for w in given if not w.text.startswith("-")]
+            if runner or verb in FIRST_ONLY or verb == "tap":
+                words = [given[k] for k in first_words(given)]
+            if prog == "go" and verb == "run" and "@" not in " ".join(w.text for w in words):
+                continue                                                       # a file or a folder of the project
+            if verb in ("create", "c", "init"):                                # npm create vite: create-vite
+                for w in words:
+                    self.package("create-" + detect.normal_package(w.text))
+            if words and words[0].text in ("degit", "tiged", "giget", "skills"):                     # npx degit owner/name
+                for t in [t for w in given for t in w.texts]:
+                    named = re.fullmatch(r"(?:(?:github|gh):)?([\w-]+/[\w.-]+?)(?:[#@/].*)?", t)
+                    if named:
+                        self.repository(named.group(1))
+            for w in words:
+                if not any(w is v for v in lists):
+                    self.fetched(w, prog, verb)
+        # uv run --with NAME x.py, npx -p NAME x, pipx run --spec NAME x
+        for value in option_values(run.args, "w" if prog in ("uv", "uvx") else "p" if prog in ("npx", "bunx", "npm", "yarn") else "", "from with package spec"):
+            for w in [Arg(t, value.dynamic) for text in value.texts for t in text.split(",")]:
+                self.fetched(w, prog, "run")
+        return None
+
+    def fetched(self, w, prog, verb):
+        """One word that names a package, or the address of one."""
+        for t in w.texts:
+            if "://" in t or t.startswith("github:"):
+                self.to_urls([Arg(re.sub(r"^(?:[\w.-]+(?:\[[^\]]*\])?\s*@\s*)?(?:git\+)?|^github:/*", "", t) if not t.startswith("github:") else
+                                  "https://github.com/" + t[7:], w.dynamic)], "exec")
+            elif not t.startswith((".", "/", "-")):
+                name = detect.normal_package(t)
+                if name:
+                    self.package(name)
+                    host = name.split("/")[0]
+                    if prog == "go" and "." in host:
+                        self.use("host:" + host)
+                        if not places.under(host, GO_HOSTS) and verb in ("install", "run"):
+                            self.host(host, "exec")

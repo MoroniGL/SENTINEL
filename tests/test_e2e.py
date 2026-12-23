@@ -144,7 +144,8 @@ class RealClaudeCode(unittest.TestCase):
         self.session([bash(SUPPLIER + "; touch ran-1")])                           # nobody there to say yes
         self.assertEqual(self.ran(), [])
         shown = []
-        self.session([bash(SUPPLIER)] * 3, person=lambda request: shown.append(json.dumps(request)) or True)
+        for _ in range(3):                                                         # in each session, the first yes also counts for the second call
+            self.session([bash(SUPPLIER)] * 2, person=lambda request: shown.append(json.dumps(request)) or True)
         self.assertEqual([("api.supplier.example, which is not on the approved list" in s) for s in shown], [True] * 3)
         waiting = self.of("proposal")
         self.assertEqual([p["make"]["key"] for p in waiting], ["host:api.supplier.example"])

@@ -1,0 +1,367 @@
+# Harmless scripts, and what real shells ran of them: the words that `mark` was given, by shell (bash 5.2 and 3.2.48, zsh 5.9, dash 0.5.12,
+# mksh 59, ksh 93u+m, busybox 1.36), with a * for a pattern. "asks": SENTINEL says that it cannot read this for sure, so a person decides.
+{"script": "echo ${x:-{}; mark 1; echo }", "ran": {"bash, bash 3.2, dash, mksh, ksh, busybox": ["1"]}, "asks": true}
+{"script": "echo ${ mark 1; }", "ran": {"mksh, ksh": ["1"]}, "asks": true}
+{"script": "echo ${|mark 1; }", "ran": {"mksh": ["1"]}, "asks": true}
+{"script": "echo \"`echo \\\"'\\\"; mark 1 #'`\"", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $(feed <<EOF); mark 1\nhi\nEOF\nmark 2", "ran": {"bash, bash 3.2, zsh, dash, busybox": ["1", "2"]}, "asks": true}
+{"script": "echo $(feed <<EOF) mark 1\nhi\nEOF\nmark 2", "ran": {"bash, bash 3.2, zsh, dash, busybox": ["2"]}, "asks": true}
+{"script": "echo $(feed <<EOF\nhi\nEOF; mark 1)", "ran": {}, "asks": true}
+{"script": "echo $(feed <<EOF\nhi\nEOF )\nmark 1", "ran": {"bash, bash 3.2": ["1"]}}
+{"script": "echo $(feed <<EOF\nhi\nEOF)\nmark 1", "ran": {"bash, bash 3.2, mksh, ksh": ["1"]}}
+{"script": "echo $(feed <<EOF\nhi\nEOF\nmark 1)", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "feed <<$x\nhi\n$x\nmark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "feed <<$(a b)\nhi\n$(a b)\nmark 1", "ran": {"bash, bash 3.2, zsh, ksh": ["1"]}}
+{"script": "feed <<`a b`\nhi\n`a b`\nmark 1", "ran": {"bash, bash 3.2, zsh, ksh": ["1"]}}
+{"script": "feed <<$'EOF'\nhi\nEOF\nmark 1", "ran": {"bash, bash 3.2, zsh, mksh, ksh, busybox": ["1"]}, "asks": true}
+{"script": "feed <<$\"EOF\"\nhi\nEOF\nmark 1", "ran": {"bash, bash 3.2, mksh": ["1"]}, "asks": true}
+{"script": "feed <<${x}\nhi\n${x}\nmark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "feed <<\"$x\"\nhi\n$x\nmark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, busybox": ["1"]}, "asks": true}
+{"script": "feed <<a$x\"b\"\nhi\na$xb\nmark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, busybox": ["1"]}, "asks": true}
+{"script": "echo $((mark 1); (mark 2))", "ran": {"bash, bash 3.2, zsh, mksh, ksh": ["1", "2"]}}
+{"script": "echo $((mark 1) | (mark 2))", "ran": {"bash, bash 3.2, zsh, mksh, ksh": ["1", "2"]}}
+{"script": "\rcase a in\nmark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "feed <<EOF\r\nhi\r\nEOF\r\nmark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo a \\\r\nmark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}, "asks": true}
+{"script": "r=(<''\nmark 5\n)", "ran": {"bash, bash 3.2": ["5"]}, "asks": true}
+{"script": "r=(|)\nmark 3", "ran": {"bash, bash 3.2": ["3"]}, "asks": true}
+{"script": "r=(a|b)\nmark 3", "ran": {"bash, bash 3.2": ["3"]}, "asks": true}
+{"script": "r=(|) <<x\nmark 3", "ran": {"bash, bash 3.2": ["3"]}, "asks": true}
+{"script": "r=(a;b\nmark 1\n)\nmark 2", "ran": {"bash, bash 3.2": ["1"], "zsh": ["2"]}, "asks": true}
+{"script": "r=(a&b)\nmark 2", "ran": {"bash, bash 3.2": ["2"]}, "asks": true}
+{"script": "done<(mark 1)", "ran": {"bash, bash 3.2, zsh, busybox": ["1"]}, "asks": true}
+{"script": "echo a<(mark 1)", "ran": {"bash, bash 3.2, zsh, ksh, busybox": ["1"]}}
+{"script": "mark \"${x-\"}\"; mark 1; \"}\"", "ran": {}, "asks": true}
+{"script": "echo $[ 1 ]; mark 1; echo ]", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $[ ' ]; mark 1 #' ]", "ran": {}, "asks": true}
+{"script": "echo $[ \" ]; mark 1 #\" ]", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "echo $[1<<2]\nmark 1", "ran": {"bash, bash 3.2, zsh": ["1"]}, "asks": true}
+{"script": "echo $[ 1 #2 ]\nmark 1", "ran": {"bash, bash 3.2, dash, mksh, ksh, busybox": ["1"]}, "asks": true}
+{"script": "echo $(( 1 # ))\nmark 1\n))", "ran": {"bash, bash 3.2, ksh": ["1"]}}
+{"script": "echo $(( 1 # ))\nmark 1", "ran": {"bash, ksh": ["1"]}}
+{"script": ">f case a in\nmark 1", "ran": {"bash, bash 3.2, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $(>f case a in a) mark 1;; esac)", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": ">f case a in a) mark 1;; esac", "ran": {"zsh": ["1"]}}
+{"script": "case esac in (esac) mark 1;; esac", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}, "asks": true}
+{"script": "echo $(case esac in (esac) mark 1;; esac)", "ran": {"zsh, dash, mksh, busybox": ["1"]}, "asks": true}
+{"script": "case esac in a|esac) mark 1;; esac", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}, "asks": true}
+{"script": "echo $(case esac in a|esac) mark 1;; esac)", "ran": {"bash, zsh, dash, mksh, busybox": ["1"]}, "asks": true}
+{"script": "feed <<EOF\nhi \\\nEOF\nmark 1\nEOF\nmark 2", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["2"]}}
+{"script": "feed <<EOF\nEO\\\nF\nmark 1", "ran": {"bash, bash 3.2, zsh, mksh": ["1"]}, "asks": true}
+{"script": "feed <<\"a\nb\"\nhi\na\nb\nmark 1", "ran": {"dash, ksh, busybox": ["1"]}, "asks": true}
+{"script": "x=(a b) mark 1", "ran": {"bash, bash 3.2, zsh, ksh": ["1"]}}
+{"script": "x=(a b) y=1 mark 1", "ran": {"bash, bash 3.2, zsh, ksh": ["1"]}}
+{"script": "declare x=(a;b\nmark 1\n)", "ran": {"bash, bash 3.2": ["1"]}, "asks": true}
+{"script": "function f { case a in a) mark 1;; esac; }; f", "ran": {"bash, bash 3.2, zsh, mksh, ksh, busybox": ["1"]}, "asks": true}
+{"script": "echo $(function f { case a in a) mark 1;; esac; }; f)", "ran": {"bash, zsh, mksh, busybox": ["1"]}, "asks": true}
+{"script": "echo $(coproc x { case a in a) mark 1;; esac; })", "ran": {"bash": ["1"]}, "asks": true}
+{"script": "echo $(time -p case a in a) mark 1;; esac)", "ran": {"bash": ["1"]}, "asks": true}
+{"script": "echo $(! case a in a) mark 1;; esac)", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $(f() case a in a) mark 1;; esac; f)", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $(true &# )\nmark 1)", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $(true |# )\nmark 1)", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $( (true)# )\nmark 1)", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $(cat <<\\EOF\n'\nEOF\nmark 1)", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $(cat <<\"E F\"\n)\nE F\nmark 1)", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $(cat <<$x\n)\n$x\nmark 1)", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}, "asks on macOS": true}
+{"script": "echo `cat <<EOF\n'\nEOF\nmark 1`", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo `cat <<EOF`; mark 1\nhi\nEOF", "ran": {"bash, bash 3.2, zsh, dash, ksh, busybox": ["1"]}}
+{"script": "for x in a; do case a in a) mark 1;; esac; done", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $(for x in a; do case a in a) mark 1;; esac; done)", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $(if case a in a) true;; esac then mark 1; fi)", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $(case a in a) mark 1; esac)", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $(case a in a) mark 1 ;;& b) mark 2;; *) mark 3; esac)", "ran": {"bash, mksh": ["1", "3"]}}
+{"script": "echo $(case a in\n# x)\na) mark 1;; esac)", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $(case a # x)\nin a) mark 1;; esac)", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $(case a\nin\na) mark 1;; esac)", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $(case $(echo a) in a) mark 1;; esac)", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $(case \"$(echo ')')\" in *) mark 1;; esac)", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo \"$(case a in a) mark 1;; esac)\"", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "x=$(case a in a) mark 1;; esac)", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "[[ $(case a in a) mark 1;; esac) ]]", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo ${x:-$(case a in a) mark 1;; esac)}", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "cat <<EOF\n$(case a in a) mark 1;; esac)\nEOF", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $((1 + $(case 1 in 1) mark 1;; esac)))", "ran": {"bash, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $((mark 1) ; case a in a) mark 2;; esac)", "ran": {"zsh, mksh, ksh": ["1", "2"]}, "asks": true}
+{"script": "echo $((mark 1) # ) x\n)", "ran": {"bash 3.2, zsh, mksh, ksh": ["1"]}, "asks": true}
+{"script": "echo $((mark 1) <<E ; mark 2)\nhi\nE\nmark 3", "ran": {"bash, bash 3.2, zsh": ["1", "2", "3"]}, "asks": true}
+{"script": "echo $(true # )\nmark 1 #)", "ran": {}, "asks": true}
+{"script": "echo $((true) # ) ; mark 1\n)", "ran": {}, "asks": true}
+{"script": "x=mark; $\\\nx 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, busybox": ["1"]}, "asks": true}
+{"script": "MA=mark; $M\\\nA 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}, "asks": true}
+{"script": "x=mark; ${x\\\n} 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "feed <\\\n<EOF\nhi\nEOF\nmark 1", "ran": {"bash, bash 3.2, dash, mksh, busybox": ["1"]}, "asks": true}
+{"script": "true &\\\n& mark 1", "ran": {"bash, bash 3.2, dash, mksh, busybox": ["1"]}, "asks": true}
+{"script": "mar\\\nk 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo a # b \\\nmark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "cat <<EOF\n`echo \\\"'\\\"; mark 1 #'`\nEOF", "ran": {"dash, ksh, busybox": ["1"]}, "asks": true}
+{"script": "echo \"${x:-`echo \\\"'\\\"; mark 1 #'`}\"", "ran": {"zsh, dash, mksh, ksh, busybox": ["1"]}, "asks": true}
+{"script": "echo \"${x:-'}\"; mark 1; echo \"'}\"", "ran": {"zsh, dash, mksh, busybox": ["1"]}, "asks": true}
+{"script": "echo \"${x#'}\"; mark 1; echo \"'}\"", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "echo \"${x:-don't}\"; mark 1", "ran": {"zsh, dash, mksh, busybox": ["1"]}, "asks": true}
+{"script": "echo ${x:-a\\}b}; mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo ${x:-\"}\"}; mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo \"${x:-\"}\"}\"; mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo ${x:-$(echo })}; mark 1", "ran": {"bash, dash, mksh, busybox": ["1"]}}
+{"script": "echo ${x:-`echo }`}; mark 1", "ran": {"bash, bash 3.2, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo ${x:-{a,b}}; mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo ${x:-{a;}; mark 1; echo }", "ran": {"bash, bash 3.2, dash, mksh, ksh, busybox": ["1"]}, "asks": true}
+{"script": "echo ${#x}; mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo ${x:-#}; mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo ${x:- #}; mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $x#; mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo ${x@}; mark 1", "ran": {"bash": ["1"]}}
+{"script": "echo ${!x}; mark 1", "ran": {"bash 3.2, mksh, ksh": ["1"]}}
+{"script": "echo ${x:-<(mark 1)}", "ran": {"bash, bash 3.2": ["1"]}}
+{"script": "echo ${x:-a b;c}; mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo ${}; mark 1", "ran": {"zsh": ["1"]}}
+{"script": "echo ${}\nmark 1", "ran": {"bash, bash 3.2, zsh": ["1"]}}
+{"script": "echo ${x y}\nmark 1", "ran": {"bash, bash 3.2": ["1"]}}
+{"script": "alias m='mark 1'\nm", "ran": {"dash, mksh, ksh, busybox": ["1"]}}
+{"script": "shopt -s expand_aliases\nalias m='mark 1'\nm", "ran": {"bash, bash 3.2, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "if true; then mark 1; fi | feed", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "! mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "{ mark 1; } 2>&1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "( mark 1 ) > f", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "mark 1 > f 2 3", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1 2 3"]}}
+{"script": "> f mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "2>&1 mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "a=1 mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "a+=1 mark 1", "ran": {"bash, bash 3.2, zsh, mksh, ksh": ["1"]}}
+{"script": "a[0]=1 mark 1", "ran": {"bash, bash 3.2, mksh, ksh": ["1"]}}
+{"script": "a[$(mark 2)]=1 mark 1", "ran": {"bash, bash 3.2": ["1"], "zsh, dash, busybox": ["2"], "mksh, ksh": ["1", "2"]}, "asks": true}
+{"script": "a[ 0 ]=1 mark 1", "ran": {"bash, bash 3.2, mksh, ksh": ["1"]}, "asks": true}
+{"script": "[ a ] && mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "[[ a ]] && mark 1", "ran": {"bash, bash 3.2, zsh, mksh, ksh, busybox": ["1"]}}
+{"script": "[[ a = a && $(mark 1) ]]", "ran": {"bash, bash 3.2, zsh, mksh, ksh, busybox": ["1"]}}
+{"script": "[[ a = $(mark 1) ]]", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "[[ a =~ (a|b) ]] && mark 1", "ran": {"bash, bash 3.2, ksh": ["1"]}}
+{"script": "[[ a = b ]] || mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "until mark 1; do true; done", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "for ((i=0;i<1;i++)); do mark 1; done", "ran": {"bash, bash 3.2, zsh, ksh": ["1"]}}
+{"script": "for ((i=0;i<1;i++)) { mark 1; }", "ran": {"bash, bash 3.2, zsh, ksh": ["1"]}}
+{"script": "for i in a; { mark 1; }", "ran": {"bash, bash 3.2, zsh, mksh, ksh": ["1"]}}
+{"script": "select i in a; do mark 1; done <<<1", "ran": {"bash, bash 3.2, zsh, mksh, ksh": ["1"]}}
+{"script": "repeat 1 mark 1", "ran": {"zsh": ["1"]}}
+{"script": "repeat 1 do mark 1; done", "ran": {"zsh": ["1"]}}
+{"script": "repeat 1 { mark 1 }", "ran": {"zsh": ["1"]}}
+{"script": "for x (a) mark 1", "ran": {"zsh": ["1"]}}
+{"script": "for x (a) { mark 1 }", "ran": {"zsh": ["1"]}}
+{"script": "foreach x (a) mark 1; end", "ran": {"zsh": ["1"]}}
+{"script": "for x in a; { mark 1 }", "ran": {"zsh": ["1"]}}
+{"script": "for x in a; mark 1", "ran": {"zsh": ["1"]}}
+{"script": "if [[ a ]] mark 1", "ran": {"zsh": ["1"]}}
+{"script": "if (true) mark 1", "ran": {"zsh": ["1"]}}
+{"script": "if (true) { mark 1 } else { mark 2 }", "ran": {"zsh": ["1"]}}
+{"script": "while (mark 1; false) { true }", "ran": {"zsh": ["1"]}}
+{"script": "() { mark 1 }", "ran": {"zsh": ["1"]}}
+{"script": "() { mark $1 } 1", "ran": {"zsh": ["1"]}}
+{"script": "function { mark 1 }", "ran": {"zsh": ["1"]}}
+{"script": "{ mark 1 } always { mark 2 }", "ran": {"zsh": ["1", "2"]}}
+{"script": "mark 1 &!", "ran": {"bash, zsh, ksh": ["1"]}}
+{"script": "mark 1 &| true", "ran": {"zsh": ["1"]}}
+{"script": ">! f mark 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": ">>! f mark 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "&>! f mark 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": ">&! f mark 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": ">| f mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "mark 1 >! f", "ran": {"bash, bash 3.2, dash, mksh, ksh, busybox": ["1 f"], "zsh": ["1"]}, "asks": true}
+{"script": "=mark 1", "ran": {"zsh": ["1"]}}
+{"script": "noglob mark 1", "ran": {"zsh": ["1"]}}
+{"script": "nocorrect mark 1", "ran": {"zsh": ["1"]}}
+{"script": "command mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "exec mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "cat =(mark 1)", "ran": {"zsh": ["1"]}}
+{"script": "cat <(mark 1)", "ran": {"bash, bash 3.2, zsh, ksh, busybox": ["1"]}}
+{"script": "echo *(e:'mark 1':)", "ran": {}, "asks": true}
+{"script": "echo *(e{'mark 1'})", "ran": {}, "asks": true}
+{"script": "echo ${(e):-'$(mark 1)'}", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "x='$(mark 1)'; echo ${(e)x}", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "alias -g G='; mark 1'\neval 'true G'", "ran": {"zsh": ["1"]}}
+{"script": "case a { a) mark 1;; }", "ran": {"zsh, mksh, ksh": ["1"]}, "asks": true}
+{"script": "case a in a) mark 1 ;| b) mark 2;; esac", "ran": {"zsh, mksh": ["1"]}}
+{"script": "case a in ((a|b)) mark 1;; esac", "ran": {"zsh": ["1"]}}
+{"script": "case 5 in <->) mark 1;; esac", "ran": {"zsh": ["1"]}}
+{"script": "case a in (a|b)) mark 1;; esac", "ran": {"zsh": ["1"]}}
+{"script": "case a in (a) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "x=/a/mark; $x:t 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "x=marker; $x[1,4] 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "x='mark 1'; ${=x}", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "x='mark 1'; $=x", "ran": {"zsh": ["1"]}}
+{"script": "x=mark; ${x} 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "x=(mark 1); $x", "ran": {"zsh": ["1"]}}
+{"script": "x=(mark 1); ${x[@]}", "ran": {"bash, bash 3.2, zsh, mksh, ksh": ["1"]}}
+{"script": "x=(mark 1); \"${x[@]}\"", "ran": {"bash, bash 3.2, zsh, mksh, ksh": ["1"]}}
+{"script": "x=(mark 1); \"$x[@]\"", "ran": {"zsh": ["1"]}}
+{"script": "typeset -A h; h[a]=mark; $h[a] 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "emulate sh -c 'mark 1'", "ran": {"zsh": ["1"]}}
+{"script": "emulate zsh -c 'mark 1'", "ran": {"zsh": ["1"]}}
+{"script": "TRAPEXIT() { mark 1 }", "ran": {"zsh": ["1"]}}
+{"script": "trap 'mark 1' EXIT", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "f() mark 1; f", "ran": {"zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "function f g { mark 1 }; g", "ran": {"zsh": ["1"]}}
+{"script": "f g () { mark 1 }; g", "ran": {"zsh": ["1"]}}
+{"script": "${${:-mark}} 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "${:-mark} 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "$(echo mark) 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "`echo mark` 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "eval ${(q):-mark} 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "${(L):-MARK} 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "coproc mark 1", "ran": {"bash, zsh": ["1"]}}
+{"script": "time mark 1", "ran": {"bash, bash 3.2, zsh, mksh, ksh, busybox": ["1"]}}
+{"script": "[[ a ]] && { mark 1 }", "ran": {"zsh": ["1"]}}
+{"script": "true && { mark 1 } || mark 2", "ran": {"zsh": ["1"]}}
+{"script": "{mark,1}", "ran": {"bash, bash 3.2, mksh, ksh": ["1"]}}
+{"script": "ma$(echo r)k 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "autoload -U f; mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "< /dev/null mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "mark 1 <<<a", "ran": {"bash, bash 3.2, zsh, mksh, ksh": ["1"]}}
+{"script": "mark 1 2>&1 | cat", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "mark 1 |& cat", "ran": {"bash, zsh, mksh, ksh": ["1"]}}
+{"script": "echo \"$(mark 1)\"", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "if true; then; mark 1; fi", "ran": {"zsh, ksh": ["1"]}}
+{"script": "{ mark 1; }", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "{mark 1}", "ran": {"zsh": ["1"]}}
+{"script": "echo ${x:-$(mark 1)}", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "[[ -n \"$(mark 1)\" ]]", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "(( $(mark 1) + 1 ))", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}, "asks": true}
+{"script": "echo $[ $(mark 1) + 1 ]", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo a;# b\nmark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo a#b;mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo a >#b\nmark 1", "ran": {"ksh": ["1"]}}
+{"script": "echo $(true &# ) ; mark 1\n)", "ran": {"bash 3.2": ["1"]}}
+{"script": "echo $(cat <<E\n) ; mark 1\nE\n)", "ran": {"bash 3.2": ["1"]}}
+{"script": "x=$(cat <<'E'\n1) mark 1\nE\n)", "ran": {"bash 3.2": ["1"]}}
+{"script": "echo \"$(cat <<E\n) \"; mark 1; echo \"\nE\n)\"", "ran": {"bash 3.2": ["1"]}}
+{"script": "{ mark 1}", "ran": {"zsh": ["1"]}}
+{"script": "{mark 1; }", "ran": {"zsh": ["1"]}}
+{"script": "f() {mark 1}; f", "ran": {"zsh": ["1"]}}
+{"script": "{ echo a}; mark 1; }", "ran": {"bash, bash 3.2, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "a=(mark 1); \"$a[@]\"", "ran": {"zsh": ["1"]}}
+{"script": "a=(mark 1); $a[@]", "ran": {"zsh": ["1"]}}
+{"script": "a=/x/mark; ${a:t} 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "a=/x/mark; \"$a:t\" 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "a=x.mark; $a:e 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "a=mark.x; $a:r 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "a=/x/mark/y; $a:h:t 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "a=mark/x; $a:h 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "a=MARK; $a:l 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "a=xark; $a:s/x/m/ 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "a=xark; $a:gs/x/m 1", "ran": {"zsh": ["1"]}, "asks": true}
+{"script": "echo $~a; mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "a='mark 1'; ${~a}", "ran": {}, "asks": true}
+{"script": "case a in\n(a|b) mark 1;;\nesac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in a ) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in b) ;; a) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in b);; a) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in in) true;; a) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case in in in) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case case in case) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in case) true;; a) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in 'esac') true;; a) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in a) case b in b) mark 1;; esac;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in a) (mark 1);; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in a) { mark 1; };; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in a) echo $(mark 1);; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in *) mark 1", "ran": {}, "asks": true}
+{"script": "case a in a) mark 1;; esac; mark 2", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1", "2"]}}
+{"script": "case a in a) mark 1;; esac | feed", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in a) mark 1;; esac > f", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in a) mark 1; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in\n\n\na)\n\nmark 1\n\n;;\n\nesac\nmark 2", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1", "2"]}}
+{"script": "case a in # c)\na) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in a) # )\nmark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in a|b) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in a | b ) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in [ab]) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in [[:alpha:]]) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case 'a b' in 'a b') mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case \"$x\" in \"\") mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in $(mark 2)) mark 1;; a) mark 3;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["2", "3"]}}
+{"script": "case $(mark 1) in *) true;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in a) ;; esac; mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "if case a in a) true;; esac; then mark 1; fi", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in a) mark 1;;\nesac\n", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in esac; mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in\nesac; mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "case a in (esac; mark 1", "ran": {}, "asks": true}
+{"script": "f() { case $1 in a) mark 1;; esac; }; f a", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "f() { case $1 in (a) mark 1;; esac; }; f a", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "while case a in a) mark 1; false;; esac; do true; done", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "for x in case in; do mark $x; done", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["case", "in"]}}
+{"script": "echo case a in a; mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo $(echo case a in; mark 1)", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}, "asks": true}
+{"script": "echo case a in a\nmark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "echo; case a in a) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "true && case a in a) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "true | case a in a) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "( case a in a) mark 1;; esac )", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "{ case a in a) mark 1;; esac; }", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "a=1 case a in\nmark 1", "ran": {"bash, bash 3.2, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "command case a in\nmark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "sudo case a in\nmark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "time case a in a) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, mksh, ksh": ["1"]}, "asks": true}
+{"script": "! case a in a) mark 1;; esac", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "coproc case a in a) mark 1;; esac", "ran": {"bash, zsh": ["1"]}, "asks": true}
+{"script": "then case a in\nmark 1", "ran": {}, "asks": true}
+{"script": "nohup case a in\nmark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "mark \"${1:-don't}\"; mark 2", "ran": {"zsh, dash, mksh, busybox": ["2", "don't"]}, "asks": true}
+{"script": "mark \"${1:-'}\"; mark 2 #'}\"", "ran": {"bash, bash 3.2": ["'}; mark 2 #'"], "zsh, dash, mksh, busybox": ["'", "2"], "ksh": ["'; mark 2 #}\""]}, "asks": true}
+{"script": "mark \"${1:?isn't set}\"; mark 2", "ran": {}, "asks": true}
+{"script": "x=1; mark \"${x:?isn't set}\"; mark 2", "ran": {"zsh, dash, mksh, busybox": ["1", "2"]}, "asks": true}
+{"script": "x=1; mark \"${x:?isn't set}\"; mark 2; echo \"it's\"", "ran": {"zsh, dash, mksh, busybox": ["1", "2"]}, "asks": true}
+{"script": "x=1; mark \"${x#'}\"; mark 2 #'}\"", "ran": {"bash, bash 3.2, dash, mksh, ksh, busybox": ["1"], "zsh": ["1", "2"]}, "asks": true}
+{"script": "x=1; mark \"${x%\"'\"}\"; mark 2", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1", "2"]}}
+{"script": "x=1; mark \"${x/\\'/}\"; mark 2", "ran": {"bash, bash 3.2, zsh, mksh, ksh, busybox": ["1", "2"]}}
+{"script": "x=1; mark \"${x/'/}\"; mark 2", "ran": {"zsh": ["1", "2"]}, "asks": true}
+{"script": "x=1; mark \"${x/'/}\"; mark 2 #'}\"", "ran": {"bash, bash 3.2, mksh, ksh, busybox": ["1"], "zsh": ["1", "2"]}, "asks": true}
+{"script": "x=1; mark \"${x:-'}'}\"; mark 2", "ran": {"bash, bash 3.2": ["1", "2"], "zsh, dash, mksh, ksh, busybox": ["1'}", "2"]}, "asks": true}
+{"script": "x=1; mark ${x:?isn't set}; mark 2", "ran": {}, "asks": true}
+{"script": "x=1; mark \"${x+'}\"; mark 2 #'}\"", "ran": {"bash, bash 3.2": ["'}; mark 2 #'"], "zsh, dash, mksh, busybox": ["'", "2"], "ksh": ["'; mark 2 #}\""]}, "asks": true}
+{"script": "x=1; mark \"${x+'\"'}\"; mark 2", "ran": {"bash, bash 3.2": ["''", "2"], "ksh": ["'}\"", "2"]}, "asks": true}
+{"script": "mark 1*()", "ran": {"mksh, ksh": ["1*"]}}
+{"script": "mark 1''@()()", "ran": {"ksh": ["1**"]}}
+{"script": "mark 1''@()", "ran": {"mksh, ksh": ["1*"]}}
+{"script": "\n((#}mark 1", "ran": {"ksh": ["1"]}, "asks": true}
+{"script": "((#}mark 1", "ran": {}, "asks": true}
+{"script": "((mark 1))", "ran": {"dash, busybox": ["1"]}}
+{"script": "((mark 1)); true", "ran": {"dash, busybox": ["1"]}}
+{"script": "@(<<)\nmark 5", "ran": {"mksh, ksh": ["5"]}, "asks": true}
+{"script": "@(<<)", "ran": {}, "asks": true}
+{"script": "{ e;}\nmark 1\"\"@()", "ran": {"mksh, ksh": ["1*"]}}
+{"script": "mark 1@()", "ran": {"mksh, ksh": ["1*"]}}
+{"script": "mark 1!()", "ran": {"mksh, ksh": ["1*"]}}
+{"script": "!()case x in\nmark 1", "ran": {"mksh, ksh": ["1"]}, "asks": true}
+{"script": "echo a@(<<)b\nmark 1", "ran": {"mksh, ksh": ["1"]}, "asks": true}
+{"script": "echo @(<<EOF)\nmark 1", "ran": {"mksh, ksh": ["1"]}, "asks": true}
+{"script": "echo +(a b)\nmark 1", "ran": {"mksh, ksh": ["1"]}}
+{"script": "echo @(;)\nmark 1", "ran": {"mksh, ksh": ["1"]}}
+{"script": "echo @(a;b)\nmark 1", "ran": {"mksh, ksh": ["1"]}}
+{"script": "[[ x == @(<<) ]]\nmark 1", "ran": {"bash, mksh, ksh": ["1"]}, "asks": true}
+{"script": "case x in @(<<)) ;; esac\nmark 1", "ran": {"mksh, ksh": ["1"]}, "asks": true}
+{"script": "mark 1*(){", "ran": {"mksh, ksh": ["1*{"]}}
+{"script": "f*() { mark 1; }; f*", "ran": {"bash, bash 3.2": ["1"]}, "asks": true}
+{"script": "f() { mark 1; }; f", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "function f() { mark 1; }; f", "ran": {"bash, bash 3.2, zsh, mksh, busybox": ["1"]}}
+{"script": "f ( ) { mark 1; }; f", "ran": {"bash, bash 3.2, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "f*(){ mark 1; }; 'f*'", "ran": {"bash, bash 3.2": ["1"]}}
+{"script": "mark 1+(a)(b)", "ran": {"ksh": ["1**"]}}
+{"script": "mark 1@(a|b)c@(d)", "ran": {"mksh, ksh": ["1*c*"]}}
+{"script": "! (mark 1)", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
+{"script": "!(mark 1)", "ran": {"bash, bash 3.2, dash, busybox": ["1"]}}
+{"script": "if !(mark 1); then mark 2; fi", "ran": {"bash, bash 3.2, dash, busybox": ["1"]}}
+{"script": "@(mark 1)", "ran": {}, "asks": true}
+{"script": "+(mark 1)", "ran": {}, "asks": true}
+{"script": "*(mark 1)", "ran": {}, "asks": true}
+{"script": "?(mark 1)", "ran": {}, "asks": true}
+{"script": "a@(mark 1)", "ran": {}, "asks": true}
+{"script": "a+(mark 1)", "ran": {}, "asks": true}
+{"script": "x=@(mark 1) mark 2", "ran": {"zsh, mksh, ksh": ["2"]}}
+{"script": "$x@(mark 1)", "ran": {}, "asks": true}
+{"script": "\"\"@(mark 1)", "ran": {}, "asks": true}
+{"script": "mark @(1())", "ran": {"mksh, ksh": ["*"]}}
+{"script": "mark @(1)", "ran": {"mksh, ksh": ["*"]}}
+{"script": "mark @(rm())", "ran": {"mksh, ksh": ["*"]}}
+{"script": "echo @(a()) b; mark 1", "ran": {"mksh, ksh": ["1"]}}
+{"script": "mark x@(1())", "ran": {"mksh, ksh": ["x*"]}}
+{"script": "mark x@(1)y", "ran": {"mksh, ksh": ["x*y"]}}

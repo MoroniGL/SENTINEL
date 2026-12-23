@@ -83,8 +83,8 @@ and counts no attack as stopped.
 ## From people
 
 When a person says yes to the same question three times, it proposes to stop
-asking about that one thing in this project. Until they approve that, it keeps
-asking.
+asking about that one thing in this project. Where a yes counts for the rest of a
+session, that takes three sessions. Until they approve the proposal, it keeps asking.
 
 An allowance lifts a question and never a refusal: a host you allowed still does
 not get your `.env`. If hostile text tells the agent to use a host you allowed,

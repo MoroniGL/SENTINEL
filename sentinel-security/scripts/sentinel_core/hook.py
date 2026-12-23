@@ -14,22 +14,24 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import signal
 import sys
 
 from . import chat, control, detect, learn, records, seen, settings
 from .commands import LOOKS, looks
-from .common import Pattern, SentinelError, Timeout, cause, clean, digest, iso, parse_iso, read_text, strings_in, utcnow
-from .context import LEVEL, Context, nice_path, own_call, read_plainly, source_name
+from .common import Pattern, SentinelError, Timeout, cause, clean, digest, is_within, iso, parse_iso, read_text, strings_in, utcnow
+from .context import LEVEL, Context, gateways, nice_path, others_call, own_call, read_plainly, source_name
 from .decide import WRITE_TOOLS, decide
-from .files import COPIES, PATTERN_FIRST, bucket_files, copied, opens
+from .files import COPIES, bucket_files, copied, opens, pattern_first
 from .floor import load
 from .learn import Learner
 from .outline import outline, plain_name
 from .places import config_dir
 from .policy import Policy
 from .problems import advice, program_of
-from .shell import Reader, Unreadable, option_value, options, positional
+from .programs import CURL_LONG, WGET_LONG
+from .shell import Reader, Unreadable, options, positional
 from .store import MAX_JOURNAL_PER_SESSION, MAX_SERIOUS_PER_SESSION, Store
 from .tools import plain_line, set_for_later
 
@@ -57,7 +59,7 @@ CONFIDENCE = {"net-injected": "medium", "email-injected": "medium", "package-inj
               "hardcoded-secret": "medium"}
 
 
-def only_looks(tool, args, cwd="/"):
+def only_looks(tool, args, cwd="/", projects=()):
     """Calls that change nothing; they go on working when SENTINEL is stopped or cannot keep its state."""
     if tool in LOOKING:
         return True
@@ -72,8 +74,8 @@ def only_looks(tool, args, cwd="/"):
     def own(run):
         cwds = run.cwds or reader.cwds
         given = own_call(run, CLI, cwds)
-        if given is None:                    # the gateway for all projects of this person, beside one in the project
-            given = own_call(run, os.path.realpath(os.path.join(config_dir(), "skills", "sentinel-security", "scripts", "sentinel.py")), cwds)
+        if given is None and "sentinel.py" in args["command"]:
+            given = others_call(run, gateways(None, *projects), cwds)
         return given is not None and (not given or given[0].text in LOOKS | {"resume"}) and cwds == [cwd] and \
             not (run.writes or run.env)
     return bool(runs) and all(looks(r) or own(r) for r in runs)
@@ -108,7 +110,7 @@ class Gate:
         self.mark = "%s %s" % (self.p.get("hook_event_name"), self.use)
         self.again = bool(self.use) and self.mark in self.session["ids"]
         self.command = self.args.get("command") if self.tool == "Bash" and isinstance(self.args.get("command"), str) else ""
-        self.looks = only_looks(self.tool, self.args, self.cwd)
+        self.looks = only_looks(self.tool, self.args, self.cwd, (self.policy.root, self.policy.project) if self.policy.trusted else ())
         # An empty one: SENTINEL was switched on while the session ran. What it finds now is what it holds on to.
         if self.p.get("hook_event_name") != "ConfigChange" and (not self.session["settings"] or self.p.get("source") in ("startup", "resume", "clear")):
             self.session["settings"] = settings.snapshot(settings.files(self.policy.project))
@@ -313,7 +315,7 @@ class Gate:
         if len(reasons) > len(parts):
             parts.append("There are %d more reasons like these." % (len(reasons) - len(parts)))
         if level == "ask":
-            if any(f.settle for f in shown(reasons)):
+            if all(f.settle for f in shown(reasons)):
                 parts.append("Your yes also counts when this comes up again in this session.")
             return "SENTINEL asks: " + " ".join(parts)
         if reasons[0].level == "ask":
@@ -361,7 +363,17 @@ class Gate:
         if verb == "note":
             made = [r for w, r in self.learner.changes if w == "proposed"][-1]
             return ["SENTINEL noted it as proposal %s. It takes effect only if a person approves it; mention it to the user." % made["id"]]
-        return ["SENTINEL applied it: %s." % clean(p.text, 400)]
+        return ["SENTINEL applied it: %s.%s" % (clean(p.text, 400), self.besides() if verb in control.LOOSENS - {"resume", "trust", "init"} else "")]
+
+    def besides(self):
+        """This project may be guarded by two gateways, yours and one of its own, and what is allowed in one does not count in the other."""
+        project = self.policy.project
+        folder = os.path.join(config_dir() if self.policy.trusted else self.policy.root + "/.claude", "skills", "sentinel-security")
+        if is_within(CLI, os.path.realpath(folder)) or not settings.callers(settings.files(project), folder, project):
+            return ""
+        return " %s, with rules of its own, and that one goes on asking until the same is done there: python3 %s" % (
+            "The person has a gateway for all projects besides" if self.policy.trusted else "This project has a gateway of its own besides",
+            shlex.quote(folder + "/scripts/sentinel.py"))
 
     def failure(self, error):
         s = self.session
@@ -560,7 +572,7 @@ def command_source(command, ctx):
 
 def adds_nothing(run):
     """Does all that this program shows come from the pipe before it, or from its own words?"""
-    words = positional(run.args, "nceA")[1 if run.prog in PATTERN_FIRST and not option_value(run.args, "e") else 0:]
+    words = positional(run.args, "nceA")[pattern_first(run):]
     return not opens(run) or bool(run.pipe_from) and not words and not run.reads
 
 
@@ -587,7 +599,7 @@ def files_written(command, cwd, home, known):
             targets = [(t, "net:" + url) for t, _ in targets]
         words = positional(r.args)
         if r.prog in ("curl", "wget"):
-            opts, words = options(r.args, "oOP" if r.prog == "wget" else "oHdXuAeFTbcmxw", ("output", "output-document", "header", "data"))
+            opts, words = options(r.args, *(("aABDeGiIloOPQRtTUwX", WGET_LONG) if r.prog == "wget" else ("AbcCdDeEFHKmoPQrTtuUwxXyYz", CURL_LONG)))
             named = [v.text for n, v in opts if n in ("o", "output", "output-document") + (("O",) if r.prog == "wget" else ()) and v is not None]
             if not named and (r.prog == "wget" or any(n in ("O", "remote-name", "remote-name-all") for n, _ in opts)):
                 named = [os.path.basename(re.split(r"[?#]", w.text)[0]) or "index.html" for w in words if "://" in w.text]

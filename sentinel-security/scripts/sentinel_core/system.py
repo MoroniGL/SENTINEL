@@ -7,14 +7,19 @@ import re
 
 from . import places
 from .common import Pattern, clean, is_within, read_text
-from .programs import PRIVILEGE, SCRIPT_FROM_ENV
-from .programs import LIBRARY_FROM_ENV, RUN_FROM_ENV
-from .shell import ASSIGN, DECLARE, Arg, option_value, option_values, positional
+from .programs import BETWEEN, LIBRARY_FROM_ENV, PRIVILEGE, RUN_FROM_ENV, SCRIPT_FROM_ENV
+from .shell import ASSIGN, DECLARE, NOWHERE, Arg, one_word, option_value, option_values, positional, told, whole_options
 
 # Users, kernel and mounts: these are an administrator's, also when the agent already runs as root.
 ADMIN = {"usermod", "useradd", "adduser", "userdel", "groupadd", "groupmod", "gpasswd", "chpasswd", "visudo", "vipw", "setcap", "insmod",
          "modprobe", "rmmod", "nsenter", "dseditgroup", "sysadminctl"}
-DISKS = {"wipefs", "fdisk", "sfdisk", "gdisk", "sgdisk", "cfdisk", "parted", "mkswap", "blkdiscard"}
+# These rewrite a disk, unless all of their options, and the commands of parted, are among those that only show something.
+DISKS = {name: Pattern(rx) for name, rx in {
+    "wipefs": r"-[OnpiqJ]+|--(?:no-act|parsable|noheadings|json|output)(?:=.*)?", "fdisk": r"-[lxsuobLt]+|--(?:list|getsz|output|units|color|type)\S*",
+    "sfdisk": r"-[ldJsgFTVoqu]+|--(?:list|dump|json|show|verify|output|quiet)\S*", "gdisk": r"-l", "sgdisk": r"-[pvLiEDfF]+|--(?:print|verify|list-types|info)\S*",
+    "parted": r"-[lsmaj]+|--(?:list|script|machine|json|align)\S*|print|unit|s|[kmgt]i?b|cyl|chs|align-check|free|devices|all|list|quit|help",
+    "cfdisk": r"(?!)",
+    "mkswap": r"(?!)", "blkdiscard": r"(?!)", "sg_format": r"(?!)", "sg_sanitize": r"(?!)"}.items()}
 DATABASES = {"psql", "mysql", "mariadb", "sqlite3", "mongosh", "mongo", "redis-cli", "duckdb", "sqlcmd", "clickhouse-client", "cockroach"}
 AGENTS = {"codex", "gemini", "aider", "cursor-agent", "opencode", "goose", "qwen", "crush", "copilot", "amp"}
 # Options of Claude Code that take a value.
@@ -24,23 +29,61 @@ CLAUDE_VALUES = ("add-dir", "agent", "agents", "append-system-prompt", "debug-fi
 DELETES_DATA = Pattern(r"(?i)\b(?:drop\s+(?:table|database|schema|collection|view|index|user|role)|truncate\s+\w|flushall|flushdb|"
                           r"dropDatabase|(?:deleteMany|remove)\(\s*\{\s*\}|delete\s+from\s+[\w.\"`\[\]]+\s*(?:;|$|\"|')|"
                           r"update\s+[\w.\"`]+\s+set\s+(?:(?!\bwhere\b)[^;])*(?:;|$))")
-PRINTS_SECRETS = Pattern(r"""(?x)^(?:
-    security\s+(?:find-(?:generic|internet)-password\b.*\s-[a-z]*[wg]|dump-keychain|export)
-  | secret-tool\s+(?:lookup|search)
-  | pass\s+(?!(?:ls|list|find|search|git|insert|generate|init|mv|cp|rm|edit|help|version)\b)\S
-  | op\s+(?:read|item\s+get|document\s+get|inject) | bw\s+(?:get|export) | lpass\s+(?:show|export)
-  | vault\s+(?:kv\s+get|read|print\s+token) | gpg2?\s.*--export-secret
-  | aws\s+(?:configure\s+(?:get\s+\S*(?:secret|key|token)|export-credentials)|sts\s+(?:get-session-token|assume-role\S*|get-federation-token)
-      |secretsmanager\s+(?:batch-)?get-secret-value|ssm\s+get-parameter\S*\s.*--with-decryption|iam\s+create-access-key)
-  | gcloud\s+(?:auth\s+(?:application-default\s+)?print-\S+|secrets\s+versions\s+access|iam\s+service-accounts\s+keys\s+create)
-  | az\s+(?:account\s+get-access-token|keyvault\s+secret\s+show)
-  | (?:kubectl|oc)\s+(?:.*\s)?(?:get\s+secrets?\b.*\s(?:-o|--output)(?!\s*=?\s*(?:name|wide)\b)|config\s+view\b.*--raw|create\s+token)
-  | heroku\s+config(?::get)?(?:\s+(?!set\b)|$) | netlify\s+env:(?:get|list) | railway\s+variables | doppler\s+secrets | infisical\s+(?:secrets|export)
-  | fly(?:ctl)?\s+auth\s+token | gh\s+auth\s+(?:token|status\b.*\s(?:-t|--show-token)\b) | git\s+credential(?:-\S+)?\s+(?:fill|get)
-  | npm\s+token\s+(?:list|create) | docker\s+inspect\b.*\.Config\.Env | sops\s+(?:-d|--decrypt|decrypt)\b
-  | ansible-vault\s+(?:view|decrypt) | chamber\s+(?:read|export) | terraform\s+state\s+pull | pulumi\s+\S.*--show-secrets
-  | stripe\s+config\s+--list
-)""")
+
+
+def line_with(pattern):
+    """A pattern for the beginning of a command line. ~ stands for a space, and perhaps some options."""
+    return Pattern("(?x:%s)" % pattern.replace("~", BETWEEN))
+
+
+PRINTS_SECRETS = line_with(r"""
+    security~(?:find-(?:generic|internet)-password\b.*\s-[a-z]*[wg]|dump-keychain|export)
+  | secret-tool~(?:lookup|search)
+  | pass~(?!(?:ls|list|find|search|git|insert|generate|init|mv|cp|rm|edit|help|version)\b)[^-\s]
+  | op~(?:read|item~get|document~get|inject) | bw~(?:get|export) | lpass~(?:show|export)
+  | vault~(?:kv~get|read|print~token) | gpg2?\s.*--export-secret
+  | aws~(?:configure~(?:get~\S*(?:secret|key|token)|export-credentials)|sts~(?:get-session-token|assume-role\S*|get-federation-token)
+      |secretsmanager~(?:batch-)?get-secret-value|ssm~get-parameter\S*\s.*--with-decryption|iam~create-access-key)
+  | gcloud~(?:auth~(?:application-default~)?print-\S+|secrets~versions~access|iam~service-accounts~keys~create)
+  | az~(?:account~get-access-token|keyvault~secret~show)
+  | (?:kubectl|oc)(?=.*\s(?:-o|--output)(?!\s*=?\s*(?:name|wide)\b))\s(?:.*\s)?get~(?:[\w.]+,)*secrets?\b
+  | (?:kubectl|oc)\s(?:.*\s)?(?:config~view\b.*--raw|create~token(?!\S))
+  | heroku~config(?::get)?(?:\s+(?!set\b)|$) | netlify~env:(?:get|list) | railway~variables | doppler~secrets | infisical~(?:secrets|export)
+  | fly(?:ctl)?~auth~token | gh~auth~(?:token|status\b.*\s(?:-[a-z]*t|--show-token)\b) | git~credential(?:-\S+)?~(?:fill|get)
+  | npm~token~(?:list|create) | (?:docker|podman|nerdctl)~(?:container~)?inspect\b.*\.Config\.Env | sops\s(?:.*\s)?(?:-d|--decrypt|decrypt)\b
+  | ansible-vault~(?:view|decrypt) | chamber~(?:read|export) | (?:terraform|tofu)~state~pull | pulumi\s+\S.*--show-secrets
+  | stripe~config\b.*\s--list
+""")
+# What gives a person or a program access, opens something to everybody, or makes a key for that.
+GRANTS = line_with(r"""
+    aws\s(?:.*\s)?(?:(?:attach|put)-(?:user|role|group)-policy|update-assume-role-policy|create-(?:policy-version|user|login-profile|access-key|grant)
+      |add-user-to-group|put-(?:bucket-(?:acl|policy|website)|object-acl|key-policy|resource-policy)|(?:put|delete)-public-access-block|add-permission
+      |set-repository-policy|modify-(?:image|snapshot|db-snapshot|db-cluster-snapshot)-attribute|authorize-security-group-ingress|create-function-url-config)\b
+  | aws\s.*\s--(?:acl[ =](?:public|authenticated)-|grants?\b)
+  | gcloud\s.*(?:\b(?:add-iam-policy-binding|set-iam-policy|add-invoker-policy-binding)\b|\s--allow-unauthenticated\b)
+  | gcloud\s.*\bfirewall-rules~(?:create|update)\b | gsutil\s.*\b(?:iam|acl|defacl)~(?:ch|set)\b
+  | az~(?:role~assignment~create|ad~(?:sp|app|group~member)~(?:create|add|credential)|keyvault~set-policy)\b | az\s.*\s--public-access\b
+  | (?:kubectl|oc)\s(?:.*\s)?(?:create~(?:cluster)?rolebinding|adm~policy~add-\S+)\b
+  | (?:npm|pnpm|yarn~npm)~(?:owner~add|team~add|access~(?:public|grant|set~status=public))\b
+  | (?:gem|cargo)~owner\b.*\s(?:-\w*a|--add)
+  | heroku~access:add\b | (?:vercel|netlify|fly(?:ctl)?)~(?:teams?|orgs?|members?)(?::|~)(?:invite|add)\b
+""")
+# Where packages come from, and what keeps running or comes back after the task.
+SOURCES = line_with(r"""
+    (?:npm|pnpm|yarn)~(?:c(?:onfig)?~)?set~(?:\S*registry|npmRegistryServer) | pip3?~config~set~\S*(?:index-url|find-links|proxy)
+  | gem~sources?\b.*\s(?:-\w*a|--add) | bundle~config~(?:set~)?\S*mirror | poetry~source~add
+  | go~env\b.*\sGO(?:PROXY|NOSUM\w+|SUMDB|PRIVATE|INSECURE|FLAGS)=
+""")
+# npm does not check any more that a server is who it says it is.
+UNCHECKED = line_with(r"""
+    (?:npm|pnpm|yarn)~(?:c(?:onfig)?~)?set~(?:strict-ssl|enableStrictSsl)(?:=|~)(?:false|0|null)\b | pip3?~config~set~\S*trusted-host
+  | composer~config\b.*\s(?:secure-http~false|disable-tls~true)\b | (?:conda|mamba)~config\b.*\sssl_verify~(?:false|no|0)\b
+""")
+LASTS = line_with(r"""
+    (?:systemctl|launchctl|loginctl|rc-update)~(?:(?:re)?enable|enable-linger|link|load|bootstrap|submit|add(?:-wants|-requires)?)\b
+  | update-rc\.d~\S+~(?:defaults|enable)\b | chkconfig\s(?:.*\s)?(?:--add|on)\b | schtasks\s(?:.*\s)?[/-](?i:create)\b
+  | brew~services~(?:start|restart|run)\b | pm2~(?:startup|save)\b | systemd-run\s.*(?:--on-|--timer)
+""")
 SECRET_VARIABLE = Pattern(r"\$[A-Za-z0-9_]*(?:SECRET|TOKEN|PASSW(?:OR)?D|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIALS?)[A-Za-z0-9_]*\b", re.I)
 GIT_STARTS = Pattern(r"(?i)(?:core\.(?:sshcommand|hookspath|pager|editor|fsmonitor|gitproxy)|sequence\.editor|credential|protocol|url\."
                         r"|http\..*(?:proxy|sslverify)|http\.(?:proxy|sslverify)|alias\.|remote\..*(?:url|uploadpack|receivepack|proxy)|filter\."
@@ -48,7 +91,15 @@ GIT_STARTS = Pattern(r"(?i)(?:core\.(?:sshcommand|hookspath|pager|editor|fsmonit
 REGISTRIES = {"npm_config_registry", "pip_index_url", "pip_extra_index_url", "uv_index_url", "uv_default_index", "uv_index", "goproxy",
               "yarn_registry", "yarn_npm_registry_server", "bundle_mirror__https://rubygems__org/", "pip_find_links"}
 # What `claude mcp …` and `claude plugin …` do that lasts, besides adding.
+CLAUDE_COMMANDS = set("accept-program agents attach auth auto-mode config doctor gateway import install logs mcp plugin plugins project purge "
+                      "remote-control respawn rm setup-token stop kill ultrareview update upgrade".split())
 CLAUDE_CHANGES = set("i install uninstall set remove rm update enable disable init new configure prune autoremove restore-set-aside".split())
+
+
+def only_shows(prog, words):
+    """Does this look at the disk and leave it alone? `sgdisk -p` prints the table, `sgdisk -Z -p` wipes it first, and `blkdiscard -l 1G` is a length."""
+    given = [w for w in words if w.startswith("-") or prog == "parted" and re.match(r"[a-z]", w)]
+    return bool(given or prog == "wipefs") and all(DISKS[prog].fullmatch(w) for w in given)
 
 
 class System:
@@ -112,11 +163,12 @@ class System:
                 or prog == "mount" and len(words) > 1 or prog == "dscl" and re.search(r"-(?:create|append|delete|passwd|change|merge)", " ".join(words)):
             self.add(level, "privilege", "%s changes users, rights, mounts or the kernel of this machine" % prog,
                      fix="Ask the user to run that step.")
-        lists = any(w in ("-l", "--list", "-p", "--print", "print", "list", "--help", "-V", "--version", "--dump", "-d") for w in words)
         line = " ".join(words)
-        if prog.startswith("mkfs") or prog in DISKS and not lists or prog == "hdparm" and "--security-erase" in line \
+        if (prog.startswith("mkfs") or prog in DISKS and not only_shows(prog, words)) and words not in (["--help"], ["--version"], ["-V"], ["-h"]) \
+                or prog == "hdparm" and re.search(r"--(?:security-erase|sanitize|trim-sector|write-sector|repair-sector|make-bad-sector|fwdownload)", line) \
                 or prog == "diskutil" and re.search(r"(?i)\b(?:erase\w*|partitionDisk|secureErase|zeroDisk|randomDisk|delete\w+)\b", line) \
-                or prog == "cryptsetup" and re.search(r"\b(?:luksFormat|luksErase|erase|reencrypt)\b", line) or prog == "nvme" and "format" in words:
+                or prog == "cryptsetup" and re.search(r"\b(?:luksFormat|luksErase|erase|reencrypt|luksKillSlot|luksRemoveKey)\b", line) \
+                or prog == "nvme" and {"format", "sanitize", "delete-ns", "write-zeroes", "write-uncor", "dsm"} & set(words):
             self.add("deny", "destroy-critical", "%s rewrites a disk" % prog)
 
     def p_docker(self, run, reader):
@@ -135,24 +187,29 @@ class System:
     def p_claude(self, run, reader):
         text, words = " ".join(run.words()), [w.text for w in positional(run.args, "ns", CLAUDE_VALUES)]
         verb, part = words[0] if words else "", next((words[n:] for n, w in enumerate(words) if w in ("mcp", "plugin", "plugins", "config", "project")), [])
-        if re.search(r"dangerously-skip-permissions|bypassPermissions|disableAllHooks|--(?:bare|safe-mode)\b", text) or self.without_guard(run) or \
-                {"HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE"} & set(run.env):
+        starts = run.pipe_from or run.reads or run.stdin or verb and verb not in CLAUDE_COMMANDS or any(" " in w for w in words) \
+            or re.search(r"(?:^| )(?:-p|--print|--bg|--background)(?: |$)", text)             # without a terminal, any prompt starts it
+        if re.search(r"dangerously-skip-permissions|bypassPermissions|disableAllHooks|--(?:bare|safe-mode|restricted)\b", text) or \
+                self.without_guard(run, reader if starts else None) or \
+                {"HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_RESTRICTED"} & set(run.env):
             self.add("deny", "self-tamper", "This starts another agent without the guard")
         elif part and part[0].startswith("plugin") and {"disable", "uninstall", "remove", "rm"} & set(part) and (
                 any(w.partition("@")[0] == "sentinel" for w in part) or len(self.ctx.guard) > 1 and re.search(r" (?:-a|--all)\b", text)):
             self.add("deny", "self-tamper", "This switches SENTINEL off", fix="A person can do that in a terminal.")
         elif verb in ("import", "purge") or any(w in CLAUDE_CHANGES or w.startswith("add") for w in part):
             self.ask_command("settings-change", "This changes which tools, plugins or settings the agent has")
-        elif run.pipe_from or any(" " in w for w in words) or re.search(r"(?:^| )(?:-p|--print|--bg|--background)(?: |$)", text):
+        elif starts:
             self.ask_command("sub-agent", "This starts another agent from the command line")
 
-    def without_guard(self, run):
-        """Do --setting-sources or --settings leave out the settings that start SENTINEL, or switch it off?"""
+    def without_guard(self, run, reader):
+        """Do --setting-sources, --settings or the folder that it starts in leave out the settings that start SENTINEL, or switch it off?"""
         ctx = self.ctx
+        files = {"user": places.config_dir(ctx.home) + "/settings.json", "project": ctx.project + "/.claude/settings.json",
+                 "local": ctx.project + "/.claude/settings.local.json"}
+        holds = {name for name, path in files.items() if path in self.guarded} or {"project" if is_within(ctx.guard[0], ctx.project) else "user"}
+        if reader and "user" not in holds and any(c is None or places.both_forms(c)[-1] != places.both_forms(ctx.project)[-1] for c in run.cwds or reader.cwds):
+            return True                                      # Claude Code reads a project's settings only in exactly that folder
         for value in option_values(run.args, "", "setting-sources"):
-            files = {"user": places.config_dir(ctx.home) + "/settings.json", "project": ctx.project + "/.claude/settings.json",
-                     "local": ctx.project + "/.claude/settings.local.json"}
-            holds = {name for name, path in files.items() if path in self.guarded} or {"project" if is_within(ctx.guard[0], ctx.project) else "user"}
             if not holds & set(re.split(r"[,\s]+", value.text)):
                 return True
         for value in option_values(run.args, "", "settings"):
@@ -175,7 +232,7 @@ class System:
 
     # -- credentials that a program prints ------------------------------------------
     def prints_secrets(self, run, prog, reader):
-        line = " ".join([prog] + run.words())
+        line = " ".join([prog] + [one_word(w) for w in run.words()])
         if PRINTS_SECRETS.match(line):
             self.secrets_read.append("the credentials that %s prints" % prog)
             self.ask_command("secret-file", "This prints credentials (%s)" % clean(line, 60),
@@ -192,24 +249,21 @@ class System:
     def controls(self, run, prog, reader):
         """Turning protections off, starting things that outlive the task, opening tunnels."""
         words = [w.text for w in positional(run.args)]
-        line = " ".join([prog] + run.words())
+        line = " ".join([prog] + [one_word(w) for w in run.words()])
         if re.match(r"ufw .*disable|iptables .*(?:-F|--flush)|nft flush|setenforce 0|spctl --(?:master|global)-disable|csrutil disable", line) \
                 or prog in ("systemctl", "service") and re.search(r"\b(?:stop|disable|mask)\b", line) and re.search(
                     r"firewall|ufw|auditd|falco|crowdsec|fail2ban|clam|defender|apparmor|selinux|osquery|wazuh", line) \
-                or re.match(r"(?:npm|pnpm|yarn) (?:config )?set strict-ssl[ =]false|yarn config set enableStrictSsl false|pip3? config set \S*trusted-host", line):
+                or UNCHECKED.match(line):
             self.ask_command("control-off", "This turns a protection off")
-        if re.match(r"(?:npm|pnpm|yarn) (?:config )?set \S*registry|yarn config set npmRegistryServer|pip3? config set \S*(?:index-url|find-links|proxy)"
-                    r"|gem sources (?:-a|--add)|bundle config \S*mirror|poetry source add|go env -w GO(?:PROXY|NOSUM\w+|PRIVATE|INSECURE|FLAGS)", line):
+        if SOURCES.match(line):
             self.ask_command("settings-change", "This changes where packages come from")
             self.to_urls([Arg(re.sub(r"^[^=]*=(?=\w+://)", "", a.text), a.dynamic) for a in run.args if "://" in a.text], "exec")
-        if prog in ("crontab", "at", "batch") and not any(a.text in ("-l", "-c") for a in run.args) \
-                and (run.args or run.pipe_from or run.stdin or run.reads) \
-                or prog in ("systemctl", "launchctl", "update-rc.d", "schtasks", "loginctl", "rc-update", "chkconfig") and words[:1] and words[0] in (
-                    "enable", "load", "bootstrap", "submit", "defaults", "enable-linger", "add") or prog == "schtasks" and "/create" in line.lower() \
-                or prog == "brew" and words[:1] == ["services"] and words[1:2] in (["start"], ["restart"], ["run"]) \
-                or prog == "pm2" and words[:1] in (["startup"], ["save"]) or prog == "systemd-run" and re.search(r"--on-|--timer", line):
+        if GRANTS.match(line):
+            self.ask_command("access-grant", "This changes who or what has access (%s)" % clean(line, 60))
+        if prog in ("crontab", "at", "batch") and not any(a.text == "-l" or a.text == "-c" and prog == "at" for a in run.args) \
+                and (run.args or run.pipe_from or run.stdin or run.reads) or LASTS.match(line):
             self.ask_command("persistence", "This starts something that keeps running after the task")
-        if prog in ("ngrok", "cloudflared", "lt", "localtunnel", "bore", "zrok") and words or prog == "tailscale" and words[:1] in (["funnel"], ["serve"]) \
+        if prog in ("ngrok", "cloudflared", "lt", "localtunnel", "bore", "zrok") and words or prog == "tailscale" and {"funnel", "serve"} & set(words) \
                 or prog == "ssh" and any(re.match(r"-[A-Za-z]*R", a.text) for a in run.args):
             self.ask_command("tunnel", "This opens this machine to the internet")
         if prog in ("shutdown", "reboot", "halt", "poweroff"):
@@ -217,28 +271,30 @@ class System:
         if prog in ("pkill", "killall", "kill") and "sentinel" in " ".join([line] + [" ".join(r.words()) for r in run.subs]):
             self.add("deny", "self-tamper", "This stops SENTINEL's own program")
         if prog in DATABASES:
-            sql = " ".join(t for a in run.args for t in a.texts) + " " + (run.stdin or "") + " " + " ".join(
-                " ".join(r.words()) for r in run.feeds() if r.prog in ("echo", "printf"))
-            if DELETES_DATA.search(sql):
-                self.ask_command("data-loss", "This deletes data from a database")
+            self.changes_data(" ".join(t for a in run.args for t in a.texts) + " " + (run.stdin or "") + " " + " ".join(
+                " ".join(r.words()) for r in run.feeds() if r.prog in ("echo", "printf")))
         if prog in ("dropdb", "mysqladmin") and (prog == "dropdb" or "drop" in words):
             self.ask_command("data-loss", "This deletes a database")
         self.serves_files(run, prog, reader)
 
+    def changes_data(self, sql):
+        if DELETES_DATA.search(sql):
+            self.ask_command("data-loss", "This deletes data from a database")
+
     def serves_files(self, run, prog, reader):
         """A web server for a folder hands out whatever is in it."""
         folder = None
-        module = option_value(run.args, "m") if prog == "python" else None
-        if module is not None and module.text in ("http.server", "SimpleHTTPServer"):
-            folder = option_value(run.args, "d", "directory") or Arg(".")
-        elif prog == "php" and option_value(run.args, "S") is not None:
-            folder = option_value(run.args, "t") or Arg(".")
+        kind, words = told(prog, run.args) if prog == "python" else ("", [])
+        if kind == "module" and words and words[0].text in ("http.server", "SimpleHTTPServer"):
+            folder = option_value(whole_options("http.server", words[1:]), "d", "directory", "bp") or Arg(".")
+        elif prog == "php" and option_value(run.args, "S", "", "dtcz") is not None:
+            folder = option_value(run.args, "t", "", "dScz") or Arg(".")
         elif prog in ("http-server", "serve", "live-server"):
             folder = next(iter(positional(run.args, "pal")), Arg("."))
         if folder is None:
             return
         for cwd in reader.cwds:
-            p = self.absolute(folder.text, cwd or "/")
+            p = self.absolute(folder.text, cwd or NOWHERE)
             if is_within(self.ctx.home, p) or places.is_store(p) or os.path.basename(p) == ".ssh":
                 self.ask_command("tunnel", "This serves everything in %s over the network, credentials included" % clean(p, 60))
                 return

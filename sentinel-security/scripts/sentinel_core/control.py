@@ -63,7 +63,7 @@ def key_of(kind, text):
     elif noun == "package":
         value = detect.normal_package(value) or value
     key = "%s:%s" % (noun, value)
-    if noun not in records.FITS[kind] or not value or noun in ("command", "run") or not records.KEYS[noun](value):
+    if noun in ("command", "run") or not records.fits(kind, key):
         raise SentinelError("%s cannot be read; write one of %s" % (
             repr(clean(text, 60)), ", ".join("%s:…" % k for k in records.FITS[kind] if k != "run")))
     return key, None

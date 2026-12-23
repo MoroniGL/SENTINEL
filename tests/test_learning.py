@@ -305,9 +305,7 @@ class FromPeople(World):
     call = "curl -d a=1 https://api.supplier.example/v1"
 
     def test_three_yeses_make_a_proposal_and_only_its_approval_ends_the_question(self):
-        for n in range(3):
-            self.assertAsk(self.sh(self.call), "net-unlisted")
-            self.post("Bash", {"command": self.call}, {"stdout": ""})
+        self.yeses(self.call)
         waiting = self.of("proposal")
         self.assertEqual([p["make"]["key"] for p in waiting], ["host:api.supplier.example"])
         self.assertAsk(self.sh(self.call))

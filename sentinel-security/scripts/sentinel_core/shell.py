@@ -15,11 +15,14 @@ import os
 import re
 
 from .common import Pattern, is_within
-from .lexer import (ASSIGN, CLOSERS, HELD, HOLE, KEYWORDS, MAX_CHOICES, NAME, OPENERS, PARAMETER, REDIRECTS, Lexer, Unreadable, assignment,
-                    expand_braces, group_end, literal, nested, unescape, whole_word, without_commands)
-from .programs import (CONTAINERS, INTERPRETERS, KEEP, KNOWN, LIBRARY_FROM_ENV, LINE_OPTIONS, LOADER, LONG_VALUES, NO_VALUE, ONE_OFF, ONLY_CHECKS,
-                       PRIVILEGE, PROGRAM_IMAGES, PYTHONS, RUN_FROM_ENV, RUNNERS, SCRIPT_FROM_ENV, SCRIPTS_OF, SETS_ENV, SHELLS, SHELLS_OUT, SPECIAL,
-                       STARTS_IN, STARTS_IN_C, TAKE_LINES, TOOL_HOME, VERSIONED, WRAPPERS, escapes, holds_command, program, watched)
+from .lexer import (ASSIGN, CLOSERS, HELD, HOLE, KEYWORDS, MAX_CHOICES, NAME, NEXT, OPENERS, PARAMETER, REDIRECTS, Lexer, Unreadable,
+                    assignment, expand_braces, group_end, literal, nested, readings, unescape, whole_word, without_commands)
+from .programs import (AROUND, CMAKE, CONTAINERS, CUT_SHORT, CUT_VERBS, GROUPS, INTERPRETERS, KEEP, KNOWN, LIBRARY_FROM_ENV, LINE_OPTIONS, LOADER,
+                       LONG_VALUES, NO_VALUE, ONE_OFF,
+                       ONLY_CHECKS, OWN_OPTIONS, PRIVILEGE, PROGRAM_IMAGES, PYTHONS, RUN_FROM_ENV, RUNNERS, SCRIPT_FROM_ENV, SCRIPTS_OF, SETS_ENV,
+                       SHELLS, SHELLS_OUT, SPECIAL,
+                       STARTS_IN, STARTS_IN_C, TAKE_LINES, TOOL_HOME, VERSIONED, WRAPPERS, escapes, held, holds_command, program, watched)
+from .sed import actions
 
 MAX_COMMAND = 60_000
 MAX_DEPTH = 8
@@ -129,6 +132,31 @@ def printed(run):
     if CODED.search(text):
         return None
     return list(dict.fromkeys((text, re.sub(r"\\[abeEfnrtv\\]", lambda m: unescape(m.group()), text))))
+
+
+NOWHERE = "/" + HOLE                                                           # stands for a folder that is only known when the command runs
+
+
+def path_told(runs):
+    """The paths that $(dirname X), $(basename X), $(realpath X) or $(cd X && pwd) may give, when X is known; None for all else."""
+    if not runs or any(r.remote or r.prog not in ("cd", "pwd", "dirname", "basename", "realpath", "readlink") or r.pipe_from
+                       or any(a.dynamic or a.glob or len(a.texts) > 1 for a in r.args) for r in runs):
+        return None
+    last = runs[-1]
+    opts, words = options(last.args)
+    names, words = {n for n, _ in opts}, [w.text for w in words]
+    if last.prog == "pwd":
+        return None if None in last.cwds else last.cwds
+    if last.prog in ("dirname", "basename"):
+        if names or len(words) != 1:
+            return None
+        text = words[0].rstrip("/") or "/"
+        return [os.path.dirname(text) or "." if last.prog == "dirname" else os.path.basename(text) or "/"]
+    if last.prog not in ("realpath", "readlink") or names - {"f", "e", "m",
+                                                             "canonicalize"} or last.prog == "readlink" and not names or len(words) != 1:
+        return None
+    return None if None in last.cwds and not words[0].startswith("/") else [
+        os.path.realpath(os.path.join(c or "/", words[0])) for c in dict.fromkeys(last.cwds)]
 
 
 def taken_in(prog, args, stdin):
@@ -330,7 +358,8 @@ class Reader:
             raise Unreadable("commands are nested too deeply")
         self.grow(len(text))
         first = len(self.runs)
-        self.walk(Lexer(text).tokens(), depth, sub, [])
+        for tokens in readings(text):
+            self.walk(tokens, depth, sub, [])
         if not depth:
             self.leave(0)
             while self.functions.keys() - self.called:                # somebody may call these later
@@ -344,7 +373,7 @@ class Reader:
         words, redirects, stdin, inner, into, used = [], [], None, [], [], {}
         group, outer = Group(self, given), []         # the innermost one that is open, and those around it
         closed = []          # the runs of a group that just ended, for a < or | after it
-        label = False        # inside `case … in`, up to the ) of a pattern
+        label = None         # inside `case … in`, up to the ) of a pattern: how many ( in it are open
         went = None          # the folders that the last command leads to, if it was a cd and works
 
         def value_of(parts):
@@ -434,27 +463,22 @@ class Reader:
         while k < len(tokens):
             kind, value = tokens[k]
             k += 1
-            if label:
+            if label is not None:
                 if kind == "word" and literal(value) == "esac":
-                    label, closed = False, end()
+                    label, closed = None, end()
                 elif kind == "word":
                     group.complete = group.complete or literal(value) == "*"
                     value_of(value)                    # a $( … ) in a pattern still runs
+                elif value == "(" or value == ")" and label:
+                    label += 1 if value == "(" else -1
                 elif value == ")":
-                    label, at = False, k
+                    label, at = None, k
             elif kind == "word" and not words and outer and literal(value) == "done" and self.another_round(group):
                 self.grow(20 * (k - group.again))
                 k = at = group.again
             elif kind == "word":
                 words.append(value)
-                n = len(words) - 3
-                if n >= 0 and literal(words[-1]) == "in" and literal(words[n]) == "case" and all(literal(w) in KEYWORDS for w in words[:n]):
-                    value_of(words[-2])
-                    words = words[:n]
-                    finish()
-                    begin()
-                    label = True
-                elif n >= -1 and literal(words[-2]) == "function" and all(literal(w) in KEYWORDS for w in words[:-2]):
+                if len(words) > 1 and literal(words[-2]) == "function" and all(literal(w) in KEYWORDS for w in words[:-2]):
                     word, words = words[-1], words[:-2]
                     define(word, k + 2 * (tokens[k:k + 2] == [("op", "("), ("op", ")")]))
             elif kind == "test":
@@ -462,12 +486,18 @@ class Reader:
                     value_of(w)
             elif kind == "heredoc":
                 stdin, quoted = value
-                scripts, stdin = ([], stdin) if quoted else without_commands(stdin)
+                scripts, stdin = ([], stdin) if quoted else without_commands(stdin, self.only)
                 for script in scripts:
                     inner.extend(self.aside(script, depth))
             elif kind == "sum":
                 for script in nested(value):
                     inner.extend(self.aside(script, depth))
+            elif value == "in":                        # case WORD in
+                value_of(words[-1])
+                words = words[:-2]
+                finish()
+                begin()
+                label = 0
             elif value == "<<<":
                 if k < len(tokens) and tokens[k][0] == "word":
                     stdin = "\n".join(value_of(tokens[k][1]).texts)
@@ -521,8 +551,8 @@ class Reader:
                         if either:
                             group.chain.end()
                         group.chain = None
-                    label = value in (";;", ";&", ";;&") and bool(outer)
-                    if label:
+                    label = 0 if value in NEXT and outer else None
+                    if label is not None:
                         self.go(group.places[0][0])
                         group.branches.next()
                     group.places[1:] = [self.place()] * 2
@@ -688,8 +718,10 @@ class Reader:
             if not cut or part[3]:
                 return texts, held.dynamic, held.glob
             return [self.blanks.sub(CUT, t) for t in texts], held.dynamic, any(GLOB.search(t) for t in texts)
+        if kind == "pattern":                          # !(a|b)
+            return ["*"], first, True
         if kind == "array":
-            items = self.listed([word for kind, word in Lexer(value).tokens() if kind == "word"], depth)
+            items = self.listed([word for kind, word in Lexer(value).tokens(plain=True) if kind == "word"], depth)
             text = CUT + CUT.join(re.sub(r"^\[[^\]]*\]\+?=", "", a.text) for a in items)
             return [text], any(a.dynamic for a in items), any(a.glob for a in items)
         known = self.known_output(value) if kind == "sub" else None
@@ -703,7 +735,18 @@ class Reader:
             texts = [t.rstrip("\n") for t in printed(made[0]) or [" "]]
             if not re.search(r"[\s*?\[]", "".join(texts)):          # $(echo .env) is just .env; a name in codes hides something
                 return texts, re.search(r"\\[0-7xuU]", value) is not None, False
+        moved = any(r.prog in ("ln", "gln") for r in self.runs) and any(r.prog in ("realpath",
+                                                                                   "readlink") for r in made)       # along a link of this command
+        told_path = path_told(made) if kind == "sub" and not moved else None
+        if told_path:
+            return told_path, False, False
         return [OUTPUT if kind == "from" else HOLE], True, False
+
+    def only(self, name):
+        """The text of a variable that can hold no other, or None."""
+        texts = self.env.get(name) or []
+        plain = len(texts) == 1 and name not in self.unknown | self.unsure and not re.search("[%s%s$]" % (CUT, HOLE), texts[0])
+        return texts[0] if plain else None
 
     def variable(self, name, default=None):
         """What a variable may hold. A text that nobody knows is written $NAME when it comes from outside this command, and
@@ -856,7 +899,7 @@ class Reader:
     def away(self, kind, outer):
         """What is read here runs in a container or on another machine, with folders of its own. `outer` takes it there."""
         before, here, cwds = len(self.runs), self.here, self.cwds
-        start = option_value(outer.args, "w", "workdir") if outer.prog in CONTAINERS else None
+        start = option_value(outer.args, "w", "workdir", "aceEhHlmpuv") if outer.prog in CONTAINERS else None
         self.go((start.text if start is not None and not start.dynamic else None, None, ()))
         yield
         for r in self.runs[before:]:
@@ -1012,6 +1055,7 @@ class Reader:
         head, rest = args[0], args[1:]
         dynamic = head.dynamic and not (len(head.texts) == 1 and TOOL_HOME.fullmatch(head.text))
         prog = head.text if dynamic else program(head.text)
+        rest = whole_verb(prog, whole_options(prog, no_dashes(rest) if prog in ("pip", "go", "R", "Rscript") else rest))
         run = Run(prog, rest, head.text, dynamic or (head.glob and prog != "[") or len(head.texts) > 1)
         run.sub, run.env, run.via = sub, dict(self.exported, **(env or {})), via
         self.attach(run, redirects, stdin)
@@ -1031,6 +1075,13 @@ class Reader:
                 self.launch(words, **dict(again, env=env))
             return bool(words)
 
+        def start_behind(own, inner, words=None):
+            """The program after its own options, and one that may stand among them. `words` are `inner` with its interpreter."""
+            other = misread(own, inner)
+            if other:
+                start(other)
+            return start(words or inner)
+
         def line(arg):
             """A whole command line in one argument, as in sh -c."""
             self.launch([Arg("sh"), Arg("-c"), arg], **again)
@@ -1040,34 +1091,52 @@ class Reader:
             self.change_folder([Arg("cd"), folder], self.here)
         for value in option_values(rest, *LINE_OPTIONS.get(prog, ("", ""))):
             line(Arg([re.sub(r"^exec=", "", t) for t in value.texts], value.dynamic))
+        fed = [stdin] if stdin is not None else printed(self.before[0]) if len(self.before) == 1 and not run.reads else None       # its input
+        if prog == "sed":
+            scripts, programs, files = sed_script(rest)
+            for letter, text in actions("\n".join([a.text for a in scripts] + (fed or []) * any(STDIN.fullmatch(a.text) for a in programs))):
+                if text and letter in "es":
+                    line(Arg(text, HOLE in text) if letter == "e" else Arg([text, text + HOLE], True))
+                elif letter == "e":                         # each line that it reads is a command
+                    self.launch([Arg("sh")] + files[:1], **again)
+        lines = STARTS_LINES.get("awk" if prog.endswith("awk") else prog)
+        if lines and any(lines.search(t) for a in rest for t in a.texts):
+            words = [w for w in (positional(rest, "vFfile") if prog.endswith("awk") else script_options(prog, rest)[1]) if "=" not in w.text]
+            self.launch([Arg("sh")] + words[prog.endswith("awk"):][:1], **again)
+        for m in filter(None, (AROUND[prog].fullmatch(t) for t in [t for a in rest for t in a.texts] + (fed or []) if prog in AROUND)):
+            more = " ".join(a.text.partition("=")[2] for a in rest if a.text.startswith("-Dexec.args="))
+            line(Arg(m.group(1) + " " * bool(more) + more, HOLE in m.group()))
         if prog in SHELLS_OUT:
-            for text in [t for a in rest for t in a.texts] + [stdin or ""]:
-                for command in escapes(text.lstrip("+") if text.startswith("+") else text):
-                    line(Arg(command))
+            for command in dict.fromkeys(c for word in [t for a in rest for t in a.texts] + (fed or []) for text in held(word) for c in escapes(text)):
+                line(Arg(command))
 
         if prog in PRIVILEGE:
             self.add(run)
             short, long = PRIVILEGE[prog]
             inner = skip_options(rest, short, 0, long)
-            command = option_value([a for a in rest if a.text != "--"], "c", "command") if prog in ("su", "runuser") else None
+            command = option_value([a for a in rest if a.text != "--"], "c", "command session-command", "gGsw") if prog in ("su", "runuser") else None
             if command is not None:
                 line(command)
             elif prog in ("sudo", "doas", "pkexec", "run0"):
-                start(inner)
+                start_behind(rest, inner)
             elif len(inner) > 1:
                 start(inner[1:])
         elif prog in WRAPPERS:
             short, skip, long = WRAPPERS[prog]
+            if prog == "setarch" and rest and rest[0].text[:1] == "-" or prog == "chrt" and not any(
+                    a.text.isdigit() for a in skip_options(rest, short, 0, long)[:1]):
+                skip = 0                                   # neither an architecture nor a priority
             inner = skip_options(rest, short, skip, long)
-            split = option_value(rest, "S", "split-string") if prog == "env" else None
-            looks_up = prog == "command" and any(a.text in ("-v", "-V") for a in rest)
+            split, after = split_string(rest) if prog == "env" else (None, [])
+            looks_up = prog == "command" and any(re.fullmatch(r"-p*[vV][pvV]*", a.text) for a in rest[:len(rest) - len(inner)])
             if prog in KEEP or looks_up or not (inner or split):
                 self.add(run)
-            if split is not None:
-                line(split)
+            if split is not None:                          # env -S "-i sh -c" TEXT: more words for env, and those after it belong to the command
+                for text in split.texts:
+                    line(Arg(" ".join(["env"] + in_words(text) + ["'%s'" % a.text.replace("'", "'\\''") for a in after]), split.dynamic))
             elif prog == "flock" and inner and inner[0].text in ("-c", "--command") and len(inner) > 1:
                 line(inner[1])
-            elif not looks_up and not start(inner) and prog not in KEEP and inner:
+            elif not looks_up and not start_behind(rest, inner) and prog not in KEEP and inner:
                 self.add(run)
         elif LOADER.fullmatch(prog) and rest:
             start(skip_options(rest, "", 0, {"library-path", "preload", "audit", "argv0", "inhibit-rpath"}))
@@ -1078,8 +1147,7 @@ class Reader:
             self.builtin(run, depth, sub, line)
         elif prog in ("xargs", "parallel", "find", "fd", "fdfind"):
             self.add(run)
-            texts = [stdin] if stdin is not None else printed(self.before[0]) if len(self.before) == 1 and not run.reads else None
-            started, files = for_each(prog, rest, texts)
+            started, files = for_each(prog, rest, fed)
             run.reads = run.reads + files
             for inner in [words for many in started for words in commands(many)]:
                 words = [Arg("sh"), Arg("-c")] + inner if re.search(r"\s", inner[0].text.strip()) else inner
@@ -1110,7 +1178,9 @@ class Reader:
         else:
             self.add(run)
             if prog in RUNNERS or prog in ONE_OFF:
-                self.runner(prog, rest, start)
+                self.runner(prog, rest, start, start_behind)
+            elif prog in ("just", "cmake", "ansible", "gcc", "g++", "cc", "clang"):
+                self.named_by_option(prog, rest, start, line)
             elif (prog not in KNOWN or prog in TAKE_LINES) and not self.only_words(run):
                 self.unknown_program(prog, rest, start, line)
         if folder:
@@ -1196,7 +1266,7 @@ class Reader:
         kept, place = (self.exported, self.unsure, self.blanks, self.name), self.place()
         self.exported, self.unsure = dict(self.exported), self.unsure | self.env.keys() - run.env.keys() - {"HOME", "PWD", "OLDPWD"}
         self.receive(run)
-        words = shell_options(run.args)[1]        # sh -c 'rm "$1"' name x, or sh -s x
+        words = shell_options(run.args, run.prog)[1]                  # sh -c 'rm "$1"' name x, or sh -s x
         if code:
             words = words[1:]
             self.name = words[0] if words else Arg(run.path)
@@ -1207,29 +1277,51 @@ class Reader:
         self.back(place)
 
     @staticmethod
-    def runner(prog, rest, start):
+    def runner(prog, rest, start, start_behind):
         """poetry run X, npm exec X, npx X, and yarn X for the programs of a project's packages."""
         if prog in ONE_OFF:
             short, _, long = ONE_OFF[prog]
-            start(skip_options(rest, short, 0, long))
+            start_behind(rest, skip_options(rest, short, 0, long))
             return
         verbs, short, skip, long = RUNNERS[prog]
+        group = next((k for k in first_words(rest) if rest[k].text in GROUPS.get(prog, ())), None)
+        if group is not None:
+            rest = skip_options(rest[group + 1:], short, GROUPS[prog][rest[group].text] - 1, long)
         words = skip_options(rest, short, 0, long)
-        if words and prog == "yarn" and words[0].text == "workspace":
-            words = words[2:]
-        if words and words[0].text in verbs:
+        if words and words[0].text.split("@")[0] not in verbs:                # it may stand behind the value of an option that is not known here
+            words = next((rest[k:] for k in first_words(rest) if rest[k].text.split("@")[0] in verbs), words)
+        if words and words[0].text.split("@")[0] in verbs:
             inner = skip_options(words[1:], short, skip, long)
-            if inner:
-                start(as_script(prog, {a.text for a in words[1:len(words) - len(inner)]}, inner))
+            if prog in ("corepack", "cargo"):                       # corepack yarn@4 dlx X, cargo watch -s X
+                start([Arg(words[0].text.split("@")[0] if prog == "corepack" else "cargo-watch")] + words[1:])
+            elif inner:
+                start_behind(words[1:], inner, as_script(prog, {a.text for a in words[1:len(words) - len(inner)]}, inner))
             dashes = next((n for n, a in enumerate(inner) if a.text == "--"), None)
-            if dashes is not None and prog in ("mise", "guix", "chamber"):         # mise exec node@20 python@3 -- cmd
+            if dashes and (prog in ("mise", "guix", "chamber") or words[0].text == "explore"):          # mise exec node@20 python@3 -- cmd
                 start(inner[dashes + 1:])
+            elif dashes and prog in ("npm", "composer"):            # npm exec rm -- -rf x is rm -rf x
+                start(inner[:dashes] + inner[dashes + 1:])
         elif words and prog == "bun" and words[0].text == "exec":
-            start([Arg("sh"), Arg("-c")] + words[1:2])
+            start([Arg("sh"), Arg("-c")] + skip_options(words[1:])[:1])
         elif words and prog in ("yarn", "pnpm", "bun"):
-            words = words[words[0].text == "run":]
+            words = skip_options(words[1:], short, 0, long) if words[0].text == "run" else words
             if words and program(words[0].text) in INTERPRETERS.keys() | {"rimraf", "shx", "trash"}:
                 start(words)
+
+    @staticmethod
+    def named_by_option(prog, rest, start, line):
+        """just --command X, cmake -E X, ansible localhost -a X, gcc -wrapper X,ARGUMENT."""
+        texts = [a.text for a in rest]
+        if prog == "ansible":
+            if any(re.search(r"\blocalhost\b|^127\.|^(?:-c|--connection=)?local$", t) for t in texts):
+                for a in option_values(rest, "a", "args"):
+                    line(a)
+            return
+        for k in [k for k, t in enumerate(texts[:-1]) if t in {"just": ("-c", "--command"), "cmake": ("-E",)}.get(prog, ("-wrapper",))][:1]:
+            words = rest[k + 1:]
+            if prog == "cmake":
+                words = [Arg(w) for w in CMAKE.get(words[0].text, words[0].text).split()] + words[1:]
+            start(words if prog in ("just", "cmake") else [Arg(t, words[0].dynamic) for t in words[0].text.split(",")])
 
     def unknown_program(self, prog, rest, start, line):
         """Nothing is known about this program: whatever it might start is judged as if it did."""
@@ -1261,9 +1353,9 @@ def told(prog, args):
     """What an interpreter is told to run: ("code", texts), ("file", [script, …]), ("module", [name, …]), ("input", []) or
     ("nothing", []). Only the options before the first plain word are its own."""
     if prog in SHELLS - {"fish"} or prog in ("source", "."):
-        return told_shell(args)
-    letters, names, others, verbs = INTERPRETERS[prog]
-    k = 0
+        return told_shell(args, prog)
+    letters, names, others, verbs, *glued = INTERPRETERS[prog]
+    glued, k = "".join(glued), 0
     while k < len(args):
         text = args[k].text
         if text in verbs:                    # node watch x.js, streamlit run x.py
@@ -1278,31 +1370,62 @@ def told(prog, args):
             name = text[2:].partition("=")[0]
             holds_code, takes_next = name in names.split(), text[2:] in LONG_VALUES
         else:
-            name = next((c for c in text[1:] if c in letters + others), "-")
-            holds_code, takes_next = name in letters, text.find(name, 1) == len(text) - 1
+            cluster = re.sub("K[a-zA-Z]", "K", re.match(r"\w*", text[1:]).group()) if glued else text[1:]           # ruby -Ke, perl -d:Trace
+            name = next((c for c in cluster if c in letters + others + glued), "-")
+            holds_code, takes_next = name in letters, name not in glued and text.find(name, 1) == len(text) - 1
         if holds_code:                       # node -pe is node -p -e
             return "code", list(option_values([Arg("-p") if a.text == "-pe" and "p" in letters else a for a in args[k:]], letters, names))
         if name == "m" and prog in PYTHONS:
-            return "module", list(option_values(args[k:k + 2], "m", "")) + args[k + 1 + takes_next:]
+            return told_module(list(option_values(args[k:k + 2], "m", "")) + args[k + 1 + takes_next:])
         k += 1 + takes_next
     if prog == "deno" and args[k:k + 1] and args[k].text == "eval":
         return "code", skip_options(args[k + 1:])[:1]
     return ("file", args[k:]) if k < len(args) and not STDIN.fullmatch(args[k].text) else ("input", [])
 
 
-def shell_options(args):
-    """The letters that a shell, or its `set`, is given as options, and the words after them."""
-    flags, k = set(), 0
+def told_module(given):
+    """Modules of Python that run what is in their own words, or on their input."""
+    name, rest = given[0].text if given else "", given[1:]
+    if name == "timeit":
+        return "code", [*option_values(rest, "s", "setup"), *positional(rest, "nrsu", ("number", "repeat", "setup", "unit"))]
+    return ("input", []) if name in ("code", "asyncio") else ("module", given)
+
+
+def script_options(prog, args):
+    """options() for an interpreter such as perl or ruby, whose letters are in a table."""
+    letters, _, others, _, *glued = INTERPRETERS[prog]
+    args = [Arg([re.sub(r"^(-\w*?)(?:K[a-zA-Z]|(?:W|dt?):.*)", r"\1", t) for t in a.texts], a.dynamic, a.glob) for a in args]
+    return options([a for a in args if a.text != "-"], letters + others, (), "".join(glued))
+
+
+# bash takes its long options with one dash too.
+BASH_LONG = set("""debug debugger dump-po-strings dump-strings init-file login noediting noprofile norc posix pretty-print protected rcfile restricted
+verbose wordexp""".split())
+
+
+def shell_options(args, prog=""):
+    """The letters that a shell, or its `set`, is given as options, and the words after them. As measured with seven shells: +c does what -c
+    does, zsh and ksh take a name in the same word (-oerrexit), and what comes later counts: -n +n."""
+    flags, k, glued = set(), 0, prog in ("zsh", "ksh", "mksh")
     while k < len(args) and re.match(r"[-+].|-$", args[k].text):
         text = args[k].text
         k += 1
         if text in ("-", "--"):
             break
-        if text.startswith("--"):
-            k += text[2:] in LONG_VALUES
+        name = text.lstrip("-")
+        if text[:2] == "--" or text[0] == "-" and name in BASH_LONG and not glued:
+            k += name in ("rcfile", "init-file", "emulate")
         else:
-            flags |= set(text[1:]) if text[0] == "-" else set()
-            k += len(re.findall("[oO]", text))             # -o pipefail, -O extglob
+            letters, named, name = re.match("([^%s]*)(.?)(.*)" % ("o" if prog == "zsh" else "oO"), text[1:], re.S).groups()
+            before = k
+            if not glued:
+                letters, k = letters + name, k + len(re.findall("[oO]", text))                # -eo pipefail, -O extglob
+            elif named and name in ("", "c"):
+                letters, k = letters + name, k + (not name and (prog == "zsh" or not re.match("[-+]", "".join(a.text for a in args[k:k + 1]))))
+            name = " ".join([name] + [a.text for a in args[before:k]])
+            flags = flags | set(letters) if text[0] == "-" else flags - set(letters) | {"c"} & set(letters)
+        if re.search(r"exec\b", name):                     # --exec, +o noexec
+            flags.discard("n")
     return flags, args[k:]
 
 
@@ -1318,11 +1441,12 @@ def stops(words, before):
     return before
 
 
-def told_shell(args):
-    flags, words = shell_options(args)
+def told_shell(args, prog):
+    flags, words = shell_options(args, prog)
     if "n" in flags and "i" not in flags:                  # it only checks how they are written
         return "nothing", []
-    if "c" in flags:
+    told_code = any(re.fullmatch(r"[-+]\w*c\w*", a.text) for a in args[:len(args) - len(words)])           # whatever else this shell makes of it
+    if "c" in flags or told_code and words and re.search(r"[\s;|&$`<>()]", words[0].text):
         return "code", words[:1]
     return ("file", words) if words and "s" not in flags and not STDIN.fullmatch(words[0].text) else ("input", [])
 
@@ -1363,7 +1487,7 @@ def in_container(prog, args):
         first = next((n for n in range(1, len(text)) if text[n] not in "ditPTq"), 0)          # -it stands alone; -e, -itu take a value
         k += 1 + ("=" not in text and text[2:] not in NO_VALUE if text.startswith("--") else first == len(text) - 1)
     own, name, inner = args[:len(args) - len(words) + k + 1], words[k:k + 1], words[k + 1:]
-    entry = option_value(own, "\0", "entrypoint")
+    entry = next(reversed(list(option_values(own, "", "entrypoint"))), None)               # docker takes the last one
     image = program(re.split("[:@]", os.path.basename(name[0].text))[0]) if name else ""
     if entry is not None:
         inner = [entry] + inner
@@ -1376,8 +1500,6 @@ def for_each(prog, args, texts):
     """The commands that xargs, parallel, find and fd start, with \u2026 where the input goes unless its texts are known, and the
     files that hold more of it."""
     unknown, out, files = Arg(HOLE, dynamic=True), [], []
-    known = texts and not re.search(r"[\\'\"$%s]" % HOLE, "".join(texts))
-    lines = [t for t in re.split(r"[\n\0]", "\n".join(texts)) if t.strip()] if known else []
 
     def fill(words, mark, value=unknown):
         """The words with a value where the mark is. A command line around an unknown one can still be read."""
@@ -1385,23 +1507,45 @@ def for_each(prog, args, texts):
                     a.dynamic or value.dynamic and not re.search(r"\s", a.text.strip()), a.glob) if re.search(mark, a.text) else a for a in words]
 
     if prog in ("find", "fd", "fdfind"):
-        flags, mark = {"-x", "--exec", "-X", "--exec-batch"}, r"\{/{0,2}\.?\}"
+        flags, mark = r"-[^-dteESojcxX]*[xX](?P<first>.*)|--exec(?:-batch)?(?:=(?P<named>.*))?", r"\{/{0,2}\.?\}"
         if prog == "find":
-            flags, mark = {"-exec", "-execdir", "-ok", "-okdir"}, r"\{\}"
+            flags, mark = r"-(?:exec|ok)(?:dir)?(?P<first>)(?P<named>)", r"\{\}"
         for n, a in enumerate(args):
-            if a.text in flags:
+            m = re.fullmatch(flags, a.text, re.S)
+            if m:
                 end = next((j for j in range(n + 1, len(args)) if args[j].text in (";", "+")), len(args))
-                words = args[n + 1:end]
+                words = [Arg(t, a.dynamic) for t in m.groups() if t] + args[n + 1:end]            # fd -Xrm
                 out.append(fill(words, mark) + [unknown] * (prog != "find" and not any(re.search(mark, w.text) for w in words)))
     elif prog == "xargs":
-        inner = skip_options(args, "adEeILlnPs", 0, {"arg-file", "delimiter", "max-args", "max-lines", "max-procs", "max-chars", "process-slot-var"})
-        files += option_values(args[:len(args) - len(inner)], "a", "arg-file")
-        mark = option_value(args, "I", "replace")
-        if mark is not None and mark.text:        # xargs -I{} cmd {}: the input goes where the mark is
-            out.append(fill(inner, re.escape(mark.text), Arg(lines) if lines and not files else unknown))
+        inner = skip_options(args, *SPECIAL["xargs"])
+        own = args[:len(args) - len(inner)]
+        files += option_values(own, "a", "arg-file")
+
+        def value(letters, name=""):
+            found = option_value(own, letters, name, "adEILnPsJRS", "iel")
+            return found and found.text
+
+        given = [m.group(1) or "{}" for a in own for m in [re.match(r"-[0oprtx]*i(.*)|--replace$", a.text, re.S)] if m]             # -i alone: {}
+        mark = value("IJ", "replace") or "".join(given[:1])
+        if value("J") and mark not in [a.text for a in inner]:
+            mark = ""                                 # macOS: then -J puts the input at the end
+        cut = "\0" if any(re.match(r"-[oprtx]*0|--null$", a.text) for a in own) else value("d", "delimiter")
+        rows = items("\n".join(texts or ()), bool(mark), cut and unescape(cut)[:1])
+        known = [Arg(w, bool(re.search("[$%s]" % HOLE, w))) for row in rows for w in row]
+        in_doubt = not known or bool(files) or any(a.dynamic for a in known)
+        if mark:                                  # xargs -I{} cmd {}: the input goes where the mark is
+            any_of = Arg([a.text for a in known], any(a.dynamic for a in known))
+            out += [fill(inner, re.escape(mark), v) for v in [any_of] * bool(known) + [unknown] * in_doubt]
         elif inner:
-            in_parts = any(re.match(r"-[a-zA-Z0-9]*[nLl]|--max", a.text) for a in args[:len(args) - len(inner)])       # xargs -n2 mv
-            out += [inner + [Arg(w) for t in lines for w in t.split()]] * bool(lines) + [inner + [unknown]] * (not lines or in_parts or bool(files))
+            words, size = value("n", "max-args"), value("L", "max-lines") or "1" * any(re.match("-[0oprtx]*l", a.text) for a in own)
+            units, size = ([1] * len(known), words) if words else ([len(row) for row in rows], size)               # -n2: two at a time; -L1: a line
+            size = int(size) if re.fullmatch("[1-9][0-9]{0,5}", size or "") else len(units) or 1
+            for k in range(0, len(units), size):
+                out.append(inner + known[sum(units[:k]):sum(units[:k + size]) if len(out) < 20 else None])
+                if len(out) > 20:
+                    break
+            out += [inner + [unknown]] * in_doubt
+        out += [words + [unknown] for words in [misread(args, inner)] if words]
     else:                                         # parallel cmd {} ::: a b :::: file
         inner = skip_options(args, *SPECIAL["parallel"])
         files += option_values(args[:len(args) - len(inner)], "a", "arg-file")
@@ -1419,9 +1563,28 @@ def for_each(prog, args, texts):
             words = [Arg([t + " {}" for t in words[0].texts], words[0].dynamic)] if line else words + [Arg("{}")]
         if len(values) > 20:                      # the rest as one argument that may be any of them
             values = values[:20] + [Arg([t for a in values[20:] for t in a.texts], any(a.dynamic for a in values[20:]))]
-        values = values or [Arg(lines)] * bool(lines)
+        lines = [t for t in re.split(r"[\n\0]", "\n".join(texts or ())) if t.strip()]
+        values = values or [Arg(lines)] * (bool(lines) and not re.search(r"[\\'\"$%s]" % HOLE, "".join(lines)))
         out = [fill(words, mark, value) for value in values + [unknown] * (not values or bool(files))]
     return [words for words in out if words], files
+
+
+def items(text, whole_lines, cut):
+    """The items of each line that xargs reads. It takes quotes and backslashes away, and blanks part them unless whole lines count. With a
+    delimiter of its own only that one parts them. It stops at a quote without an end, but by then it has started what came before."""
+    if cut:
+        return [[t] for t in text.split(cut) if t.strip()]
+    rows, word = [[]], None
+    for m in re.finditer(r"'([^'\n]*)'|\"([^\"\n]*)\"|\\(.?)|([^ \t\n'\"\\]+)|(\n)|([ \t]+)|(.)", text, re.S):
+        if m.group(7):
+            word = None
+            break
+        if m.group(5) or m.group(6) and (not whole_lines or word is None):
+            rows[-1] += [] if word is None else [word]
+            rows, word = rows + [[]] * bool(m.group(5)), None
+        elif m.group() != "\\":
+            word = (word or "") + "".join(g for g in m.groups() if g)
+    return [row for row in rows + [[word]] * (word is not None) if row]
 
 
 def starts_in(prog, args):
@@ -1439,18 +1602,75 @@ def starts_in(prog, args):
     return Arg([t for a in folders for t in a.texts], any(a.dynamic for a in folders)) if folders else None
 
 
+def split_string(args):
+    """The text of env's -S, and the words after it, which belong to the command as they are; (None, []) without it."""
+    k = 0
+    while k < len(args) and args[k].text[:1] == "-" and args[k].text not in ("-", "--"):
+        whole = re.match(r"-[iv0]*S|--split-string(?:=|$)", args[k].text)
+        glued = whole and Arg([t[whole.end():] for t in args[k].texts], args[k].dynamic)
+        if glued:
+            return (glued, args[k + 1:]) if glued.text or args[k].text.endswith("=") else (args[k + 1], args[k + 2:]) if k + 1 < len(args) else (None,
+                    [])
+        k += 1 + takes_next(args[k].text, "uCaP", {"unset", "chdir", "argv0"})
+    return None, []
+
+
+def in_words(text):
+    """The words that env makes of such a text, quoted for the shell. It only knows ${NAME}, and # or \\c ends the text."""
+    out, word, quote, k = [], [], "", 0
+    while k < len(text):
+        c, two = text[k], text[k:k + 2]
+        k += 1
+        if c in "'\"" and quote in ("", c):
+            word, quote = word or [""], c if not quote else ""
+        elif not quote and (c in " \t\n\v\f\r" or two == "\\_"):
+            k += two == "\\_"
+            out.extend([word] if word else [])
+            word = []
+        elif not quote and not word and c == "#" or quote != "'" and two == "\\c":
+            break
+        elif c == "$" and quote != "'" and re.match(r"\{\w+\}", text[k:k + 200]):
+            end = text.index("}", k) + 1
+            word.append("'\"%s\"'" % text[k - 1:end])
+            k = end
+        else:
+            if c == "\\" and two != "\\" and (quote != "'" or two[1] in "'\\"):
+                c = {"_": " ", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}.get(two[1], two[1])
+                k += 1
+            word.append("'\\''" if c == "'" else c)
+    return ["'%s'" % "".join(w) for w in out + [word] if w]
+
+
+# One-liners that start what they read: awk '{system($0)}', perl -ne 'system $_'.
+STARTS_LINES = {"awk": Pattern(r"\bsystem\s*\(\s*\$\w+\s*\)|\bprint(?:\s+\$\w+)?\s*\|\s*\"(?:/[^\s\"]*/)?(?:ba|da|z|k|a)?sh\b"),
+                "perl": Pattern(r"\b(?:system|exec)\b\s*\(?\s*\$_(?!\w)|`\$_`|\bqx\W\$_(?!\w)"),
+                "ruby": Pattern(r"\b(?:system|exec|spawn)\b\s*\(?\s*\$_(?!\w)|`#\{?\$_")}
+
+
+def sed_script(args):
+    """The texts of a sed script, the files that hold more of it, and those that it goes over."""
+    args = [b for a, b in zip([Arg("")] + args, args) if not re.fullmatch(r"-[a-zA-Z]*i", a.text) or re.match(r"[^.]",
+            b.text)]      # macOS: sed -i '' …
+    opts, words = options(args, "efl", ("expression", "file", "line-length"), "i")                # -if: f is the ending of a copy
+    scripts, programs = ([v for n, v in opts if n in names and v is not None] for names in (("e", "expression"), ("f", "file")))
+    return (scripts, programs, words) if scripts or programs else (words[:1], [], words[1:])
+
+
+# With these --exec names the program at the other end, which is this machine when the address is a folder.
+GIT_ASKS = {"push", "ls-remote", "archive", "fetch-pack", "send-pack"}
+
+
 def from_git(args):
-    """The commands git starts for someone: bisect run, rebase -x, submodule foreach, difftool -x, grep -O, --upload-pack."""
-    short, _, long = SPECIAL["git"]
-    words = positional(args, short, long)
-    verb = words[0].text if words else ""
-    names = [a.text for a in words]
-    if verb == "bisect" and names[1:2] == ["run"]:
-        yield words[2:]
-    elif verb == "submodule" and "foreach" in names:
-        n = next(i for i, a in enumerate(args) if a.text == "foreach")
-        yield skip_options(args[n + 1:])
-    short, long = {"rebase": ("x", "exec"), "difftool": ("x", "extcmd"), "grep": ("O", "open-files-in-pager")}.get(verb, ("", ""))
+    """The commands git starts for someone: bisect run, rebase -x, submodule foreach, filter-branch, difftool -x, grep -O, --upload-pack."""
+    short, skip, long = SPECIAL["git"]
+    args = skip_options(args, short, skip, long)
+    verb, names = args[0].text if args else "", [a.text for a in args]
+    follows = {"bisect": "run", "submodule": "foreach"}.get(verb)
+    if follows in names:
+        yield skip_options(args[names.index(follows) + 1:])
+    short, long = {"rebase": ("x", "exec"), "difftool": ("x", "extcmd"), "grep": ("O", "open-files-in-pager"), "clone": ("u", ""),
+                   "filter-branch": ("", "setup subdirectory-filter env-filter tree-filter index-filter parent-filter msg-filter commit-filter "
+                                         "tag-name-filter")}.get(verb, ("", "exec" if verb in GIT_ASKS else ""))
     for value in option_values(args, short, long + " upload-pack receive-pack"):
         yield [value]
 
@@ -1462,15 +1682,15 @@ def option_values(args, short, long):
         t = a.text
         if t == "--":
             return
-        name, eq, _ = t[2:].partition("=") if t.startswith("--") else ("", "", "")
-        if name and name in names:
+        name, eq, _ = t[2 * t.startswith("--"):].partition("=")
+        if name in names and t[:1] == "-":                      # `long` holds names, and those of go and exiftool with their dash: -exec
             if eq:
                 yield Arg([x.split("=", 1)[1] for x in a.texts if "=" in x], a.dynamic, a.glob)
             elif k + 1 < len(args):
                 yield args[k + 1]
         elif short and t.startswith("-") and not t.startswith("--"):
             at = next((n for n in range(1, len(t)) if t[n] in short), None)
-            if at is not None and (at == 1 or t[1:at].isalpha()):
+            if at is not None and (at == 1 or t[1:at].isalnum()):
                 if at + 1 < len(t):
                     yield Arg([x[at + 1:] for x in a.texts], a.dynamic, a.glob)
                 elif k + 1 < len(args):
@@ -1487,32 +1707,71 @@ def skip_options(args, takes_value="", skip=0, long_values=()):
             break
         if not t.startswith("-") or t == "-":
             break
-        k += 1
-        if t.startswith("--"):
-            k += t[2:] in long_values
-        elif next((n for n in range(1, len(t)) if t[n] in takes_value), 0) == len(t) - 1:
-            k += 1
+        k += 1 + takes_next(t, takes_value, long_values)
     return args[k + skip:]
 
 
-def option_value(args, short, long=None):
-    """Value of -x VALUE, -xVALUE, -abx VALUE, --long VALUE or --long=VALUE; else None."""
-    for k, a in enumerate(args):
-        t = a.text
-        if t == "--":
-            return None
-        if long and t.startswith("--" + long + "="):
-            return Arg([x.split("=", 1)[1] for x in a.texts if "=" in x], a.dynamic, a.glob)
-        if long and t == "--" + long or re.fullmatch(r"-[A-Za-z]*" + short, t):
-            return args[k + 1] if k + 1 < len(args) else None
-        glued = re.match(r"-" + short + r"(?=[^A-Za-z-])", t)      # -I{}, -n1
-        if glued:
-            return Arg([x[glued.end():] for x in a.texts], a.dynamic, a.glob)
-    return None
+def takes_next(text, short, long):
+    """Is the word after this option its value? `short`: the letters that take one, as in programs._table(); `long`: the names."""
+    if text.startswith("--"):
+        return text[2:] in long
+    letters, _, glued = short.partition(":")
+    first = next((n for n in range(1, len(text)) if text[n] in letters + glued), 0)
+    return 0 < first == len(text) - 1 and text[first] in letters
 
 
-def options(args, takes_value="", long_values=()):
-    """Split into [(name, Arg or None)] and plain words, reading short clusters (-sSLo file)."""
+def misread(args, inner):
+    """The words from the last one before `inner` that would be the program if the option before it took no value. The tables of options are
+    not right for every version of a program: `tini -s rm x`."""
+    own = args[:len(args) - len(inner)]
+    k = next((k for k in range(len(own) - 1, 0, -1) if re.match("-[^=]*$", own[k - 1].text) and watched(own[k].text)), None)
+    return args[k:] if k and not (inner and own[k].text == inner[0].text) else []
+
+
+def no_dashes(args):
+    """Without a -- before the subcommand, for programs that go on reading options behind it."""
+    n = next((n for n, a in enumerate(args) if a.text == "--"), None)
+    plain = [k for k, a in enumerate(args[:n]) if a.text[:1] != "-" and args[k - 1 if k else 0].text[:1] != "-"]
+    return args if n is None or plain else args[:n] + args[n + 1:]
+
+
+def whole_options(prog, args):
+    """These words with every long option in full: most programs take the beginning of a name for all of it, as in `tar --to-com X`."""
+    short, _, long = OWN_OPTIONS.get(prog, ("", 0, None))         # None: all of its words may be options
+    names, k, out = CUT_SHORT.get(prog, []) + sorted(long or ()), 0, list(args)
+    dashes = re.compile(r"--([A-Za-z][\w.-]*)" if not prog.endswith(("npm", "npx")) else r"-{1,3}([a-z][\w-]{2,})")       # npm -registry X
+    while names and k < len(out) and out[k].text != "--" and (long is None or out[k].text[:1] == "-"):
+        def whole(m):
+            return "--" + (m.group(1) if m.group(1) in names else next((n for n in names if n.startswith(m.group(1))), m.group(1)))
+        texts = [dashes.sub(whole, t, 1) if dashes.match(t) else t for t in out[k].texts]
+        if texts != out[k].texts:
+            out[k] = Arg(texts, out[k].dynamic, out[k].glob)
+        k += 1 + (long is not None and takes_next(out[k].text, short, long))
+    return out
+
+
+def whole_verb(prog, args):
+    """The same for the subcommand: npm pub, php artisan migr:fr."""
+    names, words = CUT_VERBS.get(prog, "").split(), positional(args, "Cw", ("prefix", "workspace", "registry", "userconfig", "working-dir"))
+    if prog == "php" and words and os.path.basename(words[0].text) == "artisan":
+        names, words = CUT_VERBS["artisan"].split(), words[1:]
+    if not words or not names or words[0].text in names:
+        return args
+    parts = words[0].text.split(":")
+    whole = next((n for n in names if len(parts) == n.count(":") + 1 and all(p and x.startswith(p) for p, x in zip(parts, n.split(":")))), None)
+    return [Arg(whole) if whole and a is words[0] else a for a in args]
+
+
+def option_value(args, short, long="", others="", glued=""):
+    """The value of the first of these options, however it is written: -x VALUE, -xVALUE, -abx VALUE, --long VALUE or --long=VALUE; else None.
+    `others`: more letters that take a value. What comes after one of them in the same word is no option."""
+    names = {*short, *long.split()}
+    return next((v for n, v in options(args, short + others, names, glued)[0] if n in names and v is not None), None)
+
+
+def options(args, takes_value="", long_values=(), glued=""):
+    """Split into [(name, Arg or None)] and plain words, reading short clusters (-sSLo file). `glued`: letters whose value only stands in the
+    same word, as in perl -i.bak. The next word is never theirs."""
     opts, words, k = [], [], 0
     while k < len(args):
         a, t = args[k], args[k].text
@@ -1531,9 +1790,11 @@ def options(args, takes_value="", long_values=()):
                 opts.append((name, None))
         elif t.startswith("-") and len(t) > 1:
             for j in range(1, len(t)):
-                if t[j] in takes_value:
+                if t[j] in takes_value or t[j] in glued:
                     if j + 1 < len(t):
                         opts.append((t[j], Arg([x[j + 1:] for x in a.texts], a.dynamic, a.glob)))
+                    elif t[j] in glued:
+                        opts.append((t[j], None))
                     elif k < len(args):
                         opts.append((t[j], args[k]))
                         k += 1
@@ -1544,5 +1805,35 @@ def options(args, takes_value="", long_values=()):
     return opts, words
 
 
-def positional(args, takes_value="", long_values=()):
-    return options(args, takes_value, long_values)[1]
+def positional(args, takes_value="", long_values=(), glued=""):
+    return options(args, takes_value, long_values, glued)[1]
+
+
+def first_words(args):
+    """Where the first word that is no option can stand: `npm -g config` and `npm -w web config` look the same to whoever does not know npm.
+    So each word behind an option counts, up to the first that stands behind none."""
+    behind = False
+    for k, a in enumerate(args):
+        if re.match(r"[-+].", a.text):                     # also cargo +nightly
+            behind = "=" not in a.text
+            continue
+        yield k
+        if not behind:
+            return
+        behind = False
+
+
+def after_verb(args, verbs):
+    """[(the last word of the subcommand, the words after it)] for each place where one of these can stand. `verbs`: a pattern of words_of()."""
+    line = " ".join(one_word(a.text) for a in args) + " "
+    at = [0] + [m.end() for m in re.finditer(" ", line)]
+    for k in first_words(args):
+        words = verbs.match(line, at[k])
+        if words:
+            words = words.group().split()
+            yield words[-1], args[k + len(words):]
+
+
+def one_word(text):
+    """This text as one word of a line that a pattern goes over."""
+    return re.sub(r"\s", "_", text) or "_"

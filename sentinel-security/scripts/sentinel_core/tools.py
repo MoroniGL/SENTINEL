@@ -19,6 +19,10 @@ TELL_VERBS = set("""send reply forward post publish share invite email mail twee
 enviar envia envio mandar manda responder encaminhar publicar postar compartilhar convidar notificar avisar comentar mensagem reenviar compartir
 invitar mensaje""".split())
 SEND_VERBS = TELL_VERBS | {"upload", "push"}         # these put things where the user keeps theirs
+# Some of these are also things: label_message, move_email and mark_message_spam sort them, and send nothing.
+THINGS = {"email", "mail", "message", "comment", "sms", "webhook", "tweet", "mensagem", "mensaje"}
+SORTS = set("""label labels unlabel mark unmark move archive unarchive star unstar flag unflag snooze unsnooze trash untrash restore keywords
+categorize folder resolve arquivar mover marcar archivar""".split())
 DRAFTS, SENDS_IT = {"draft", "drafts", "rascunho", "borrador"}, {"send", "publish", "post", "submit", "forward", "enviar", "envia", "publicar", "postar"}
 DESTROY_VERBS = set("""delete remove trash purge drop destroy erase wipe revoke uninstall terminate truncate clear empty flush prune
 excluir exclui apagar apaga deletar remover limpar esvaziar eliminar borrar vaciar""".split())
@@ -33,10 +37,10 @@ RUN_VERBS = {"run", "exec", "execute", "shell", "command", "commands", "bash", "
 SCRIPTS = {"javascript", "js", "python", "script", "eval", "evaluate"}             # what such a tool calls "text" is code too
 # "add collaborator", "create api key", "enable forwarding": someone or something gets in afterwards.
 GRANT_VERBS = {"add", "create", "invite", "grant", "set", "update", "assign", "enable", "authorize", "approve", "issue", "generate", "register", "put",
-               "insert", "edit", "activate"}
+               "insert", "edit", "activate", "make", "change", "toggle"}
 ACCESS = {"collaborator", "collaborators", "member", "members", "permission", "permissions", "access", "role", "roles", "admin", "admins", "owner",
           "forwarding", "delegate", "delegates", "webhook", "webhooks", "hook", "key", "keys", "token", "tokens", "credential", "credentials",
-          "invitation", "invitations", "bypass", "protection", "firewall", "oauth", "sso", "impersonate", "visibility"}
+          "invitation", "invitations", "bypass", "protection", "firewall", "oauth", "sso", "impersonate", "visibility", "public", "sharing", "acl"}
 NOT_ACCESS = Pattern(r"(?i)(?:design|style|color|theme)[_-]?tokens?|key[_-]?(?:frames?|words?|board|results?|points?)|hook[_-]?form")
 # What it is given is kept, and read again later as if the user had said it.
 KEEPS = Pattern(r"(?i)cron|trigger|schedul|wake_?up|routine|remind|later|memor|remember|knowledge|automation")
@@ -68,7 +72,9 @@ RECIPIENT_NAME = Pattern(r"(?i)^(?:to|cc|bcc|recipients?|attendees?|guests?|invi
 # Who or what gets it: one yes covers this tool and the same values here, no others.
 WHERE_NAME = Pattern(r"(?i)^(?:to|cc|bcc|recipients?|channels?|chats?|conversations?|rooms?|groups?|users?|phones?|numbers?|targets?|repo(?:sitory)?|owner|"
                         r"issue|pull|pr|page|database|thread|project|team|space|site|para|destinat[aá]rios?|canal|numero|telefone|id)"
-                        r"(?:_?(?:id|ids|key|name|number|address|ts|jid))?$")
+                        r"(?:_?(?:id_?or_?key|id|ids|key|name|number|address|ts|jid))?$|"
+                        r"^(?:message|e?_?mail|comment|(?:in_?)?reply_?to|parent|post|tweet|card|task|ticket|case|deal|contact|discussion|review|record|item|event|file|doc(?:ument)?|"
+                        r"form|campaign|list)_?(?:g?id|iid|uuid|key|number|ts)s?$")
 GOES_TO = Pattern(r"(?i)^(?:url|uri|endpoint|webhook(?:_?url)?|href|address|target|destination|to)$")
 LATER = {"CronCreate", "RemoteTrigger", "ScheduleWakeup"}
 SETS = Pattern(r"(?i)schedul|remind|wake_?up|later|cron|trigger|routine")
@@ -89,11 +95,16 @@ class Tools:
             done.discard("checkout")                 # a branch, not a purchase
         whole = server + " " + name.replace("_", " ")
         names = re.findall(r"[a-z]+", whole.lower())
-        if TERMINAL & set(names):
+        if TERMINAL & set(names) or done & {"key", "keys", "keystroke", "keystrokes"}:
             done.discard("send")                     # keys for a program, not a message for a person
+        if done & SORTS and not done & (TELL_VERBS - THINGS):
+            done -= THINGS
         text = strings_in(args)
-        if done & DRAFTS:                            # a draft waits until the user sends it
-            done -= DRAFTS if done & SENDS_IT else TELL_VERBS
+        if done & DRAFTS:                            # a draft waits until the user sends it; slack_send_message_draft makes one, send_draft sends one
+            makes = re.search(r"(?i)(?:message|mail)_?draft$", name) and not any(re.search(r"(?i)draft_?id", k) for k, _ in leaves(args))
+            done -= DRAFTS if done & SENDS_IT and not makes else TELL_VERBS
+        if "background" in done:                     # of a picture
+            done.discard("remove")
         if any(fnmatch.fnmatchcase(tool, p) for p in policy.mcp_deny):
             self.add("deny", "tool-denied", "The policy forbids the tool %s" % shown)
         self.outgoing_text(text)
@@ -122,7 +133,7 @@ class Tools:
             self.add("ask", "money", "%s moves money or orders something" % shown)
         if done & DESTROY_VERBS:
             self.add("ask", "data-loss", "%s deletes something on a service" % shown, "tool:" + tool)
-        if done & GRANT_VERBS and done & ACCESS:
+        if done & GRANT_VERBS and done & (ACCESS - {"public"} if done & TELL_VERBS else ACCESS):         # a public comment is a message
             self.add("ask", "access-grant", "%s changes who or what has access" % shown)
         given = list(dict.fromkeys(m.group(0).lower() for k, v in leaves(args) if RECIPIENT_NAME.match(k) for m in detect.EMAIL.finditer(v)))
         for address in dict.fromkeys(given[:200] + [k[6:] for k in found if k.startswith("email:")]):
@@ -147,8 +158,15 @@ class Tools:
     def chosen(self, where):
         """Is it for somebody the user named, or for the project's own repository?"""
         values = dict(where)
-        if any(a.split("/")[1:3] == [values.get("owner", "").lower(), values.get("repo", "").lower()] for a in project.own_addresses(self.ctx.root)):
+        repo = "%s/%s" % (values.pop("owner", ""), values.pop("repo", ""))
+        if any(a.split("/")[1:3] == repo.lower().split("/") for a in project.own_addresses(self.ctx.root)):
             return True
+        if len(values) == 1 and repo.strip("/"):     # acme/widgets#45, however they wrote it
+            number = next(iter(values.values()))
+            if any(chat.said(self.ctx.session, x % (repo, number)) for x in ("%s#%s", "https://github.com/%s/issues/%s", "https://github.com/%s/pull/%s")):
+                return True
+        if chat.said(self.ctx.session, repo):
+            where = list(values.items()) or where[:0]
         return bool(where) and all(any(chat.said(self.ctx.session, x) for x in (v, "#" + v, "@" + v, v.lstrip("#@+"))) for _, v in where)
 
     def tool_addresses(self, args, text, found, sends):

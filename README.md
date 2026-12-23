@@ -120,9 +120,12 @@ shows you a prompt first.
   that breaks ordinary work is not adopted.
 - Attempts to teach it wrong: to make it block what you need, to flood it, to
   make it approve its own proposals, to plant orders in its memory.
-- By AI agents whose task was to break it: twice, several of them attacked the rules, the
-  learning, the installation and the documents. What they found was fixed, and the cases
-  are now part of the tests.
+- Against real shells: a command can hide where a shell reads a text in another way than
+  the guard does. So more than a million random scripts were run with bash, zsh, dash, ksh,
+  mksh and busybox, and what they started was compared with what SENTINEL had seen.
+- By AI agents whose task was to break it: in several rounds they attacked the rules, the
+  learning, the installation, everyday use and the documents. What they found was fixed,
+  and the cases are now part of the tests.
 
 Most of the tests are cases that its authors thought of. No person has audited it
 independently.
@@ -150,11 +153,13 @@ keep programs away from your keys and from hosts you did not list.
 ```bash
 python3 -m unittest discover -s tests
 python3 tools/check_docs.py
+python3 tools/compare_shells.py 60
 ```
 
 The end-to-end tests start the installed Claude Code against a local stand-in for
 the API. They use no account and no network, and are skipped when `claude` is not
-installed.
+installed. The last line compares the reading of commands with the shells that this
+machine has, for 60 seconds, with scripts that only run harmless programs.
 
 ## License
 

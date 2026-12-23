@@ -221,7 +221,8 @@ class Learner:
         for key, label in keys:
             n = self.often("yes|%s|%s" % (self.store.scope, key))
             if n >= APPROVALS_TO_PROPOSE and self.policy.learning_mode != "off" and not (key.startswith("command:") and label is None):
-                made.append(self.propose(allowance(key, self.store.scope, label), "a person said yes to it %d times" % n))
+                with contextlib.suppress(SentinelError):         # not everything can be written down, and then it is asked again
+                    made.append(self.propose(allowance(key, self.store.scope, label), "a person said yes to it %d times" % n))
         return [p for p in made if p]
 
     # -- from problems -----------------------------------------------------

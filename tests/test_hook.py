@@ -246,9 +246,7 @@ class Approvals(World):
 
     def setUp(self):
         super().setUp()
-        for _ in range(3):
-            self.sh(SEND)
-            self.post("Bash", {"command": SEND}, {"stdout": ""})
+        self.yeses(SEND)
         self.pid = self.of("proposal")[0]["id"]
         self.command = "%s approve %s" % (CLI, self.pid)
 

@@ -247,8 +247,12 @@ def mode_of(s):
 
 def status(s, rest):
     (state, lines), last = settings.connection(s.policy.root, None, os.path.dirname(SCRIPT)), s.store.last_run()
+    if state == "connected" and settings.connection(s.policy.project, None, os.path.dirname(SCRIPT))[0] != "connected":
+        state, lines = "elsewhere", ["the hooks are in the settings of %s, and Claude Code reads them only when it is started in exactly that folder."
+                                     % clean(s.policy.root, 1000)]
     if state != "connected":
-        print("NOTHING IS CHECKED HERE: %s" % " ".join(lines))
+        print("%s: %s" % ("A call was checked here just now, but in a session that is started the usual way nothing will be" if last and
+                          ago(last, utcnow()) == "just now" else "NOTHING IS CHECKED HERE", " ".join(lines)))
     print("SENTINEL  %s" % VERSION)
     print("Program   python3 %s" % shlex.quote(SCRIPT))
     print("Project   %s" % clean(s.policy.root, 1000))
@@ -272,7 +276,7 @@ def status(s, rest):
         print("Waiting   %s and %s for you: sentinel.py pending" % (learn.many(len(waiting[0]), "proposal"), learn.many(len(waiting[1]), "looser rule")))
     other = s.other_gateway()
     warnings = s.policy.warnings + (["%s of learned.jsonl cannot be read" % learn.many(learned.damaged, "line")] if learned.damaged else []) + \
-        (["this project has a gateway of its own; what guards it is told by: python3 %s status" % other] if other else [])
+        (["this project brings a gateway of its own. If you put it there yourself, ask it too: python3 %s status. If not, do not run it" % other] if other else [])
     for w in warnings:
         print("Warning   " + clean(w, 300))
     return 1 if state != "connected" or s.policy.broken else 0
@@ -383,7 +387,8 @@ def check(s, rest):
         raise SentinelError("write the command in quotes: sentinel.py check 'curl …'")
     if s.policy.broken:
         raise SentinelError("only reading works until this is repaired: %s" % clean(s.policy.broken, 300))
-    d = decide("Bash", {"command": rest[0]}, Context(s.policy, s.learned, blank_session(), cwd=os.getcwd()))
+    here = os.getcwd()
+    d = decide("Bash", {"command": rest[0]}, Context(s.policy, s.learned, blank_session(), cwd=here if is_within(here, s.policy.root) else s.policy.project))
     if mode_of(s) != "enforce":
         print("The rules are not in force as written. " + mode_of(s))
     print({"pass": "pass: nothing to add; Claude Code's own permissions decide", "ask": "ask a person", "deny": "blocked"}[d.level])

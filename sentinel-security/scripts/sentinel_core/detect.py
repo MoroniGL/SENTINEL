@@ -8,11 +8,13 @@ and discussed like any other.
 """
 from __future__ import annotations
 
+import base64
 import bisect
 import functools
 import html
 import ipaddress
 import itertools
+import json
 import posixpath
 import re
 import socket
@@ -43,13 +45,34 @@ SECRETS = [(name, Pattern(rx)) for name, rx in (
 )]
 
 
-def find_secret(text):
-    """Name of the first credential in the text, or None. Documentation examples do not count."""
+# What every visitor of a web page gets anyway: the key of a Firebase app or of a map. The key for Gemini looks the same and is a secret:
+# so this only counts for what stands beside the key in a file.
+_WEB_KEY = Pattern(r"firebaseapp\.com|firebasestorage|messagingSenderId|FirebaseOptions|mobilesdk_app_id|google_app_id|maps\.googleapis\.com|geo\.API_KEY")
+_FOR_A_MAP = Pattern(r"https://maps\.google(?:apis)?\.com/[^\s\"'<>]*[?&]key=$")
+# postgres://postgres:postgres@db:5432/app: what the image of a database is started with on this machine.
+_DEFAULTS = Pattern(r"://([^/\s:@]+):(?:\1|postgres|password|passw0rd|secret|admin|root|guest|changeme|test|dev|local)@(?:localhost|127\.0\.0\.1|[\w-]+)(?=[:/\s\"']|$)", re.I)
+
+
+def find_secret(text, kept=False):
+    """Name of the first credential in the text, or None. Documentation examples do not count, nor what is public or a well-known default.
+    `kept`: the text goes into a file, and nowhere else."""
     for name, rx in SECRETS:
         for m in rx.finditer(text):
-            if not re.search(r"(?i)example|x{6}|\*{4}|<|redacted|placeholder", m.group(0)):
+            if not re.search(r"(?i)example|x{6}|\*{4}|<|redacted|placeholder", m.group(0)) and not (
+                    name == "Google API key" and (kept and _WEB_KEY.search(text, max(0, m.start() - 600), m.end() + 600) or _FOR_A_MAP.search(
+                        text, max(0, m.start() - 600), m.start())) or name == "signed token" and _for_everybody(m.group(0)) or
+                    name == "password in a URL" and _DEFAULTS.search(text, m.start(), m.end() + 80)):
                 return name
     return None
+
+
+def _for_everybody(token):
+    """The "anon" key of a Supabase project is made for web pages, and John Doe is the sample of jwt.io."""
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "=="))
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(claims, dict) and (claims.get("role") == "anon" or claims.get("sub") == "1234567890")
 
 
 # The rest of this section keeps what may be a secret out of records and messages. It is too eager to act on.

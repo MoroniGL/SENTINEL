@@ -57,7 +57,7 @@ DEFAULTS = {
             "gh api --method=DELETE",
             "croc send", "wormhole send", "magic-wormhole send", "tailscale file", "vercel rm", "vercel remove",
             "npm publish", "npm unpublish", "pnpm publish", "yarn publish", "yarn npm publish", "twine upload", "uv publish",
-            "poetry publish", "cargo publish", "gem push",
+            "poetry publish", "cargo publish", "gem push", "gem yank",
         ],
         "deny": [],
     },

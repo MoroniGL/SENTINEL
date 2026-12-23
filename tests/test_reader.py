@@ -900,7 +900,13 @@ P=$(which python3); $P -V""", "pass")
                 "loops": "while a; do " * 60 + "x=$y; y=$z; z=$x$z; " + "done; " * 60,
                 "functions": "".join("f%d() { f%d $1a; f%d $1b; }; " % (n, n + 1, n + 1) for n in range(14)) + "f0 x",
                 "shift": "f() { while a; do echo $1; shift; done; }; f " + "a " * 5_000,
-                "shells": "x=1; " + "sh -c 'echo $x'; " * 2_500, "pipes": "f() { a; b; c; }; " + "f | " * 9_000 + "f"}.items():
+                "shells": "x=1; " + "sh -c 'echo $x'; " * 2_500, "pipes": "f() { a; b; c; }; " + "f | " * 9_000 + "f",
+                "lines": "a b\r\n" * 12_000, "words": "a " * 30_000, "heredocs": "cat <<E\nx\nE\n" * 5_000, "heredocs without end": "x=$(cat <<E\n" * 2_000,
+                "commands in one another": "$(" * 10_000, "commands in quotes": "echo " + '"$(echo ' * 60 + ')"' * 60, "defaults": "echo " + "${a:-" * 5_000,
+                "sums": "echo " + "$((" * 10_000, "two subshells": "echo " + "$((a) " * 5_000, "array items": "a[$b]=c " * 7_000,
+                "cases": "x=$(case a in a) b;; esac); " * 2_000, "patterns": "ls " + "!(a|" * 9_000, "groups": "{a " * 15_000, "quotes": "a''" * 19_000,
+                "homes": "~/a " * 14_000, "env": "env -S '" + 'a\\_"b c" ' * 5_000 + "'", "env in env": "env -S " * 8_000 + "ls",
+                "sed": "sed '" + "s/a/b/;" * 8_000 + "'", "sed in braces": "sed '" + "/a/{" * 14_000 + "'", "awk": "awk '" + '{print $1 | "a"} ' * 3_000 + "'"}.items():
             with self.subTest(name):
                 start = time.monotonic()
                 self.sh(command)

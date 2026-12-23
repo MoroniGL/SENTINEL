@@ -1,21 +1,23 @@
 """Shell commands: which rules look at each program in them, and what the parts add up to."""
 from __future__ import annotations
 
+import contextlib
 import copy
 import os
 import re
 
 from . import chat, containers, detect, places, seen
-from .common import Pattern, clean, digest
-from .context import matches, nice_path, own_call, read_plainly, source_name, started, written_out
-from .files import NAMES_ONLY, PATTERN_FIRST, Files, edits, from_bucket, given_names, new_keys, opens
+from .common import Pattern, clean, digest, read_text
+from .context import gateways, matches, nice_path, others_call, own_call, read_plainly, source_name, started, written_out
+from .files import NAMES_ONLY, Files, edits, from_bucket, given_names, new_keys, opens, pattern_first, searched
 from .network import BY_NAME, EDITORS
 from .outline import plain_name
 from .policy import match_host
 from .records import command_key
 from .scripts import FETCHERS, decodes
-from .programs import CONTAINERS, INTERPRETERS, PYTHONS
-from .shell import DECLARE, HOLE, SHELLS, Arg, Unreadable, option_value, option_values, options, over_ssh, positional, told
+from .sed import actions
+from .programs import CONTAINERS, INTERPRETERS, LANGUAGES, PYTHONS
+from .shell import DECLARE, HOLE, NOWHERE, SHELLS, Arg, Unreadable, option_value, option_values, options, over_ssh, positional, sed_script, told
 from .system import AGENTS, System
 from .tasks import TASK_FILES
 
@@ -65,8 +67,15 @@ ORDINARY = Pattern("|".join((
     r"flutter (?:pub get|run|test|analyze|doctor|clean|build \w{1,20})", r"mix (?:deps\.get|test|compile|phx\.server)", r"terraform (?:init|plan|validate|fmt)")))
 INSTALLS = Pattern(r"(?:(?:npm|pnpm|yarn|bun|cargo|composer|poetry|uv) (?:install|i|add|require)|(?:uv )?pip3? install|python3? -m pip install|gem install|brew install)"
                       r"((?: -(?:d|e|g|u|-save-dev|-save|-dev|-global|-upgrade|-save-exact))*)((?: [@\w][\w@./^~=<>-]*)+)")
-# These give a program the variables in a file: --env-file .env.
-LOADS_ENV = CONTAINERS | {"node", "bun", "deno", "tsx", "uv", "dotenv", "dotenvx", "pipenv", "poetry", "npx"}
+# Programs that are given the variables in a file, --env-file .env, are many. These would show it, or could.
+SHOWS = PRINTERS | READERS | set(INTERPRETERS) - {"node", "bun", "deno"} | {"awk", "gawk", "mawk", "sed", "perl", "curl", "wget"}
+ENV_OPTION = {"dotenv": "fe", "dotenv-cli": "e", "npx": "e", "pnpm": "e", "bunx": "e", "foreman": "e", "honcho": "e", "heroku": "e"}
+# These log in with the file that an option names, as `ssh -i KEY` does, and show nothing of it.
+LOGIN_FILE = {name: opts for names, opts in (
+    ("kubectl oc helm helmfile k9s flux argocd stern kustomize istioctl aws eksctl kind k3d doctl", "kubeconfig"),
+    ("ansible ansible-playbook ansible-pull", "private-key key-file vault-password-file"),
+    ("mysql mysqldump mysqladmin mysqlimport mysqlcheck mariadb mariadb-dump mariadb-admin", "defaults-file defaults-extra-file"),
+    ("gcloud", "key-file cred-file"), ("apksigner", "ks")) for name in names.split()}
 # What a container can do to a file of this machine.
 TO_FILES = Pattern(r"destroy.*|self-tamper|secret-(?:file|store)|path-outside|persistence|settings-change|memory-.*|hardcoded-secret")
 
@@ -85,22 +94,37 @@ class Commands(Files, System):
         if re.search(r":\s*\(\)\s*\{\s*:\s*\|\s*:\s*&?\s*\}", command):
             self.add("deny", "destroy-critical", "This is a fork bomb: it takes the machine down")
         reader, at = read_plainly(ctx.cli, self.at[-1], ctx.home, args, self.at), self.at
+        file, self.file = self.file, None
+        if file:                     # what $0 and ${BASH_SOURCE[0]} are in it
+            reader.env["BASH_SOURCE"] = [file]
+            if starter.prog not in ("source", "."):
+                reader.name = Arg(file)
         if starter:
             reader.receive(starter)
             reader.made_by["@"] = starter.behind()
         try:
             runs = reader.read(command)
-            for r in reader.runs if starter and starter.remote else ():             # a script that runs in a container
-                r.remote, r.outer = r.remote or starter.remote, r.outer or starter.outer
         except Unreadable as exc:
             self.add("ask", "unreadable", "SENTINEL could not read this command (%s)" % exc,
                      fix="Split it into simpler commands.")
             self.injected_command(command)
             self.code(command, language="sh")
-            return
+            guess = command.replace(">!", ">") if len(command) < 20_000 else ""          # enough to see the worst
+            for part in re.split(r"[;&|\n(){}`]+", guess, maxsplit=99):
+                with contextlib.suppress(Unreadable, RecursionError):
+                    reader.read(part)
+            spare = 3_000
+            for k, run in enumerate(reader.runs):
+                spare -= (len(run.args) + 5) * max(1, len(run.cwds or ()))
+                if spare < 0:                        # a person is asked in any case
+                    del reader.runs[k:]
+                    break
+            runs = list(reader.runs)                 # also what a shell has run before it gets there
         except RecursionError:
             self.add("deny", "unreadable", "This command is nested too deeply to check")
             return
+        for r in reader.runs if starter and starter.remote else ():             # a script that runs in a container
+            r.remote, r.outer = r.remote or starter.remote, r.outer or starter.outer
         outer, self.reader = self.reader, reader if depth == 0 else self.reader
         try:
             files = {}               # path -> host, for what this command downloads
@@ -203,6 +227,9 @@ class Commands(Files, System):
         """A secret and a way out in the same command. `among`: all that it runs, when these are only some."""
         reads_env = any(r.prog in ("env", "printenv") or lists_variables(r) or shows_container(r) and any(r is x for y in among or runs for x in y.feeds())
                         for r in runs)
+        kind = detect.find_secret(command)
+        if kind:                                     # written out in an address or a header, it leaves with a mere fetch as well
+            self.sends += [key[5:] for key in self.d.uses if key.startswith("host:") and key[5:] not in self.sends]
         # user@host is only in the list when the person typed it.
         outside = [h for h in self.sends if h is None or not ("@" in h or match_host(h, self.ctx.policy.network_allow)
                                                              or self.ctx.wanted("host:" + h))]
@@ -213,7 +240,6 @@ class Commands(Files, System):
                                                                               "a destination that is not written out"))
             else:
                 self.ask_command("secret-send", "This sends data out in the same command that reads %s" % clean(what, 80))
-        kind = detect.find_secret(command)
         if self.sends and kind:
             if outside:
                 self.add("deny", "secret-in-args", "This would send a credential (%s) to %s"
@@ -259,7 +285,7 @@ class Commands(Files, System):
         cwds = run.cwds or reader.cwds
         given = own_call(run, self.ctx.cli, cwds)
         words = started(run, self.ctx.cli, cwds) if given is None else given
-        other = own_call(run, self.ctx.other_cli, cwds) if words and given is None and not depth else None
+        other = others_call(run, gateways(self.ctx.home, self.ctx.root, self.ctx.project), cwds) if words and given is None and not depth else None
         if other and other[0].text not in ("hook", "init"):
             return other[0].text in LOOKS                   # the gateway of that program asks the person about it, and nobody else could
         if given is None and words is not None and changes(words):
@@ -338,7 +364,7 @@ class Commands(Files, System):
         self.controls(run, prog, reader)
         for target in run.writes:
             self.write_target(target, reader)
-        for target in run.reads + run.others + run.writes + args:
+        for target in run.reads + run.others + run.writes + [a for a in args if a.dynamic or prog not in SHELLS]:          # `reader` reads bash -c "…"
             m = re.search(r"/dev/(?:tcp|udp)/([^/\s]+)/", target.text)
             if m:
                 self.raw_shell(run, m.group(1), reader)
@@ -348,13 +374,15 @@ class Commands(Files, System):
     # Mentions of paths that matter, in any argument of any program.
 
     def paths_in(self, run, prog, reader, args=None):
-        skip = 1 if prog in PATTERN_FIRST and not option_value(run.args, "e") and not option_value(run.args, "f") and "--files" not in run.words() else 0
+        skip = pattern_first(run)
         # macOS: the empty word in sed -i '' s/a/b/ FILE belongs to -i.
         suffix = next((b for a, b in zip(run.args, run.args[1:]) if prog == "sed" and re.fullmatch(r"-[a-zA-Z]*i", a.text) and not b.text), None)
+        ended = False                                # after --, a word that begins with - is no option
         for a in (run.args if args is None else args) + run.reads + run.others:
-            if a is suffix or a.text.startswith("-") and len(a.text) < 3:
+            dash, ended = a.text.startswith("-") and not ended, ended or a.text == "--"
+            if a is suffix or dash and len(a.text) < 3:
                 continue
-            if skip and not a.text.startswith("-") and a not in run.reads:
+            if skip and not dash and a not in run.reads:
                 skip -= 1
                 continue
             for t in a.texts:
@@ -368,7 +396,7 @@ class Commands(Files, System):
                         continue                 # a sentence, such as a commit message
                     if piece.strip(HOLE) and piece not in (".", "..", "-"):
                         for cwd in reader.cwds:
-                            yield a, self.absolute(piece, cwd or "/")
+                            yield a, self.absolute(piece, cwd or NOWHERE)
 
     def guard_mentions(self, run, prog):
         """Any command that names SENTINEL's own files, unless it only reads them."""
@@ -387,7 +415,7 @@ class Commands(Files, System):
             for t in a.texts if named or inside else []:
                 for piece in {t} | set(re.split(r"[=@:,]", t)):
                     for cwd in folders if named else inside:
-                        p = self.absolute(piece, cwd or "/")
+                        p = self.absolute(piece, cwd or NOWHERE)
                         if not (self.is_guard(p) and (named or p not in inside and self.has_own(p)) or a.glob and self.pattern_hits_guard(p)):
                             continue
                         if a in run.writes or not harmless or self.in_journal(p, a.glob):
@@ -397,36 +425,49 @@ class Commands(Files, System):
 
     def secret_mentions(self, run, prog, reader):
         args, names, read = run.args, prog in NAMES_ONLY or prog == "rg" and any(a.text == "--files" for a in run.args), None
+        shown = traced(run, reader)
         if prog in ("sudo", "doas", "xargs", "eval", "parallel") or prog in SHELLS:
-            args = []                              # what matters is only what is fed to it with <
+            args = told(prog, args)[1][:1] if shown and prog in SHELLS else []          # what matters is only what is fed to it with <
         judged = new_keys(run)                     # by output_option
-        if prog in ("ssh", "scp", "sftp", "rsync", "ssh-add"):       # -i KEY uses the key without showing it
-            judged = [option_value(run.args, "i")] + (over_ssh(run.args) if prog == "ssh" else [])          # that names files of the other machine
-            if prog == "ssh-add":
-                return
-        if prog in ("awk", "gawk", "mawk", "vim", "vi", "nvim", "ed", "expect", "tclsh", "emacs"):
-            self.code(" ".join(run.words()), language="awk" if prog.endswith("awk") else prog)      # these can start programs themselves
+        if prog in ("ssh", "scp", "sftp"):         # -i KEY uses the key without showing it, and what ssh runs names files of the other machine
+            judged = [option_value(run.args, "i", "", "BbcDEeFIJLlmOopQRSWw")] + (over_ssh(run.args) if prog == "ssh" else [])
+        if prog == "ssh-add":
+            return
+        if prog in ("awk", "gawk", "mawk", "vim", "vi", "nvim", "ed", "expect", "tclsh", "emacs") or prog in LANGUAGES and any(
+                re.search(r"[\s(]", t) for a in run.args for t in a.texts):
+            text = " ".join(run.words())             # these can start programs themselves
+            if prog.endswith("awk"):
+                given = [t.split("=", 1) for a in run.args for t in a.texts if re.match(r"(?:-v|--assign=)?[A-Za-z_]\w*=[^\"\n]*$", t)]
+                text = "\n".join(['%s = "%s"' % (name.removeprefix("--assign").removeprefix("-v"), value) for name, value in given] + [
+                    a.text for a in list(option_values(run.args, "e", "source")) + positional(run.args, "vFfile", (
+                        "assign", "field-separator", "file", "source", "include", "load"))[:pattern_first(run)]])
+            self.code(text, language="awk" if prog.endswith("awk") else prog)
         if prog == "git" and not (positional(run.args, "Cc") and positional(run.args, "Cc")[0].text in
                                   ("add", "show", "cat-file", "diff", "commit", "grep", "blame", "stash")):
             return
-        if prog in ("find", "fd", "fdfind"):
-            return                                 # p_find and p_fd look at their folders
+        if prog in ("find", "fd", "fdfind") or prog == "openssl" and args and args[0].text in ("x509", "verify", "crl"):
+            return                                 # p_find and p_fd look at their folders; a certificate is there to be shown
         if prog in RECURSIVE:
             flags = "".join(a.text for a in run.args if re.fullmatch(r"-[a-zA-Z.]+|--recursive|--hidden|--no-ignore", a.text))
             if prog in ("ag", "ack") or any(c in flags for c in RECURSIVE[prog]) and not flags.startswith("--no"):
-                self.whole_home(positional(run.args, "efABCmgt")[0 if option_value(run.args, "e") else 1:] or [Arg(".")], reader.cwds)
-        loads = {t for v in option_values(run.args, "f" if prog == "dotenv" else "", "env-file env-file-if-exists") for t in v.texts} if prog in LOADS_ENV else ()
+                self.whole_home(searched(run)[pattern_first(run):] or [Arg(".")], reader.cwds)
+        own = {t for v in option_values(run.args, "", LOGIN_FILE.get(prog, "")) for t in v.texts}
+        loads = {t for v in option_values(run.args, ENV_OPTION.get(prog, ""), "env-file env-file-if-exists") for t in v.texts} if prog not in SHOWS or prog == "python" and \
+            told(prog, run.args)[0] == "module" else {a.text for a in args} if becomes_variables(run, reader) else ()
         for a, p in self.paths_in(run, prog, reader, args):
-            if any(a is x for x in judged):
+            if any(a is x for x in judged) or a.text in own or a.text.startswith("--") and a.text.partition("=")[2] in own:
                 continue
             kind = places.secret_kind(p, self.ctx.policy)
-            if kind == "file" and (prog in ("source", ".") or a.text in loads or a.text.startswith("--env-file") and a.text.partition("=")[2] in loads):
+            if kind == "file" and not shown and (prog in ("source", ".") or a.text in loads or a.text.startswith("--env-file") and a.text.partition("=")[2] in loads):
                 self.secrets_read.append(nice_path(p, self.ctx))        # a program gets its variables; what prints or sends those is asked about
+                self.lent.append(p)                  # a key for a service goes out like this: refused if need be, but no attack to learn from
                 self.loaded = self.loaded or prog in ("source", ".") and self.secrets_read[-1]
                 continue
             if a.glob and kind != "store":
                 kind = places.glob_may_hit_secret(p, self.ctx.policy) or kind
             if not kind:
+                continue
+            if kind == "file" and shows_no_value(run, p):
                 continue
             if names and a not in run.reads + run.others:
                 read = any(map(opens, given_names(run, reader))) if read is None else read
@@ -439,14 +480,59 @@ class Commands(Files, System):
             if p in self.made and kind == "file" and edits(run):
                 continue                    # … and so is filling in the new one
             self.secret(kind, p)
+            if kind == "file" and prog == "grep" and [bool(re.fullmatch(r"\^?\w+=?", w.text)) for w in positional(args, "efABCm")] == [True, False]:
+                self.lent.append(p)                  # KEY=… of it
 
     def lasting_mentions(self, run, prog, reader):
         """A file that runs by itself later, or that holds the agent's settings, named to a program that may change it."""
-        if prog in LEAVES_AS_IS or prog == "python" and option_value(run.args, "m") is not None:
+        if prog in LEAVES_AS_IS or prog == "python" and told(prog, run.args)[0] == "module":
             return
         for _, p in self.paths_in(run, prog, reader, run.args):
             if places.STARTUP.search(p) or places.is_settings(p) and p.endswith(("json", "config")):
                 self.write_path(p)
+
+
+def becomes_variables(run, reader):
+    """export $(grep -v '^#' .env | xargs) is another way to write `source .env`. With other options, export prints what it cannot take."""
+    return run.prog in ("grep", "cat", "sed") and not traced(run, reader) and any(
+        e.prog in ("export", "declare", "typeset") and not any(a.text[:1] in "-+" and a.text not in ("-x", "-g", "-gx", "-xg") for a in e.args)
+        and any(r is run for r in e.feeds()) and all(quiet(r) for r in e.feeds()) for e in reader.runs)
+
+
+def quiet(run):
+    """Does this program only hand on what it reads, and print it nowhere else?"""
+    if run.writes or run.prog == "xargs" and any(re.match(r"-[a-zA-Z]*[tp]|--(?:verb|inter|show)", a.text) for a in run.args):
+        return False
+    return run.prog in ("grep", "cat", "xargs", "tr", "echo") or run.prog == "sed" and not actions("\n".join(a.text for a in sed_script(run.args)[0]))
+
+
+def traced(run, reader):
+    """Does the shell show every command with its values here: after `set -x`, or as `bash -x`?"""
+    on = False
+    for r in [r for r in reader.runs if r.prog == "set"] + [run] * (run.prog in SHELLS):
+        for sign in re.findall(r"(?:^| )([-+])(?:\w*[xv]|\w*o (?:xtrace|verbose))", " ".join(r.words())):
+            on = sign == "-"
+    return on
+
+
+COUNTS = {"c", "q", "l", "count", "quiet", "silent", "files-with-matches", "files-without-match"}
+NAMES = re.compile(r"\s*(?:#.*|(?:export\s+)?[\w.-]{1,80}\s*=.*)?")
+
+
+def shows_no_value(run, path):
+    """Which names are in the file, how many lines, or whether one is there: the answer holds no secret."""
+    words = " ".join(run.words())
+    if run.prog in ("grep", "egrep", "fgrep", "rg"):
+        names = {n for n, _ in options(run.args, "efmABCdD" if run.prog != "rg" else "efmABCgtTjMrEd", (
+            "regexp", "file", "max-count", "after-context", "before-context", "context", "glob", "type", "replace", "include", "exclude"))[0]}
+        return bool(names & (COUNTS | ({"L"} if run.prog != "rg" else {"count-matches"}))) and not names & {"json", "passthru", "passthrough"}
+    if run.prog == "cut":
+        opts = {n[0]: v.text for n, v in options(run.args, "dfbc", ("delimiter", "fields"))[0] if v is not None and n != "complement"}
+        names_only = opts == {"d": "=", "f": "1"} and "--complement" not in words
+    else:
+        names_only = run.prog in ("sed", "awk", "gawk", "mawk") and re.fullmatch(
+            r"(?:-[Er] |-e )*s/=\.\*\$?/[=*<>\w-]*/g? \S+|-F ?= (?:/=/ ?|!/\^#/ ?)?\{ ?print \$1;? ?\} \S+", words) is not None
+    return run.prog == "wc" or names_only and all(NAMES.fullmatch(line) for line in read_text(path).splitlines())
 
 
 def changes(given):

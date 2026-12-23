@@ -462,6 +462,7 @@ class AnApprovalCoversWhatWasShown(Mine):
         for _ in range(3):
             self.post("Bash", {"command": call}, {"stdout": ""})
         self.assertEqual(self.counted(), 1)
+        self.sid = "s2"                                                    # in the same session that yes covers this too
         self.assertAsk(self.sh(call))
         self.now("2025-03-02T13:00:00Z")
         self.post("Bash", {"command": call}, {"stdout": ""})

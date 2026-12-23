@@ -69,7 +69,7 @@ class Installing(World):
         code, out = self.cli("init", "--user")
         self.assertEqual(code, 0, out)
         hook = commands(self.settings(self.home))[0]
-        self.assertTrue(hook["command"].startswith(shlex.quote(install.interpreter()[0]) + " -I "), hook["command"])
+        self.assertIn(" && %s -I " % shlex.quote(install.interpreter()[0]), hook["command"])
         # A hostile project's settings can put another python3 first in PATH, and set variables.
         self.write("bin/python3", "#!/bin/sh\nexit 0\n")
         os.chmod(os.path.join(self.project, "bin", "python3"), 0o755)

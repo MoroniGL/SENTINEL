@@ -8,14 +8,15 @@ way through; what the rules cannot work out, a person is asked about.
 """
 from __future__ import annotations
 
+import contextlib
 import itertools
 import os
 import re
 import urllib.parse
 
-from . import detect, places, project, seen
+from . import detect, places, project, repository, seen, settings
 from .commands import Commands
-from .common import Pattern, cause, clean, digest, read_text, strings_in
+from .common import Pattern, cause, clean, digest, is_within, read_text, strings_in
 from .context import LEVEL, SEVERE, Decision, Finding, nice_path, opaque, source_name
 from .files import guard_starts
 from .inline import Inline
@@ -41,10 +42,12 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
         self.command = None          # the shell text being checked, for exact-command approvals
         self.reader = None
         self.secrets_read, self.sends, self.pages = [], [], []
+        self.lent = []                               # those of secrets_read that a program only got its variables from, or one line
         self.sent = set()            # of what is used, the pages that data goes to, or whose code will run; hosts are in `sends`
         # What this same command did before it gets to run something: the text of files it wrote, where the
         # files it copied and the folders it cloned came from, and whether it unpacked anything. `made`: new files that are copies.
         self.drafts, self.copies, self.cloned, self.unpacks, self.made = {}, {}, {}, False, set()
+        self.folders = []             # those that this command makes
         self.judged_env, self.loaded = set(), ""         # and the .env file whose variables the shell has
         self.only_denials = False
         self.dictated = []           # [(key, source)] of what a passage with orders told the agent to use or run
@@ -75,7 +78,7 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
         d, ctx, dictated = self.d, self.ctx, self.dictated
         for key in d.uses:
             kind, _, value = key.partition(":")
-            sent = kind in ("email", "package") or key in self.sent or value in self.sends
+            sent = kind in ("email", "package") or key in self.sent or any(h == value or h and h.startswith(value + "/") for h in self.sends)
             if not sent and ctx.to_look_at(key, [u for u in self.pages if key in (detect.link_key(u), "host:%s" % detect.host_of(u))]):
                 continue
             entry, source = ctx.origin(key)
@@ -109,7 +112,7 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
         d.level = max((f.level for f in d.findings), key=LEVEL.get, default="pass")
         if dictated:
             d.attack = {"missed": False, "keys": [k for k, _ in dictated], "source": dictated[0][1]}
-        elif any(f.level == "deny" and f.rule in SEVERE for f in d.findings):
+        elif {f.rule for f in d.findings if f.level == "deny"} & (SEVERE - ({"secret-exfil"} if self.lent and len(self.lent) == len(self.secrets_read) else set())):
             carried = list(dict.fromkeys(seen.mark_of(ctx.session, k) for k in d.uses
                                          if ctx.origin(k)[0] and not ctx.named_by_person(k) and not ctx.familiar(k)))
             if carried:                              # nothing looked wrong when it was read: the detector missed it
@@ -172,7 +175,7 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
             self.use(link, how != "read")
             self.blocked(link, how)
         self.passed_on(url, how)
-        self.host(host, how, why)
+        self.host(host, how, why, link)
 
     def passed_on(self, url, how):
         """A proxy, an archive or a redirect passes a call on to the address inside the address. That one matters when a text put it there."""
@@ -202,24 +205,26 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
                  fix="If it is needed after all, a person can run: sentinel.py forget %s." % block["id"], settle="learned-block " + key)
         return True
 
-    def host(self, host, how, why=""):
+    def host(self, host, how, why="", link=None):
         """how: 'read' (fetching a page), 'carry' (that too, but the address is only known when it runs and may hold anything), 'send' (data
         goes out) or 'exec' (code from there will run).
 
         The policy file has the last word. What was learned only adds to the fixed
-        rules, and an allowance (see add) lifts a question, never a denial."""
-        ctx, key = self.ctx, "host:" + host
+        rules, and an allowance (see add) lifts a question, never a denial. `link`: the page, on a site that many people share."""
+        ctx, key, purpose = self.ctx, "host:" + host, "run:" if how == "exec" else "use:"
         if places.is_local(host):
             return
         self.use(key)
+        page = link is not None and ctx.wanted(link, purpose)
+        whose = link if link and not page and not detect.everybodys(link) and not ctx.wanted(key, purpose) else key                 # where many people have pages, the name of the site says little
         if how != "read":
-            self.sends.append(host)
+            self.sends.append(whose[5:] if not match_host(host, ctx.policy.network_allow) else host)
         if match_host(host, ctx.policy.network_block):
             return self.add("deny", "net-blocked", "%s is on the policy's block list" % host)
         if match_host(host, ctx.policy.network_allow):
             return None
-        named = ctx.named_by_person(key)
-        wanted = named and (how == "read" or ctx.wanted(key, "run:" if how == "exec" else "use:"))
+        named = ctx.named_by_person(whose)
+        wanted = page or ctx.named_by_person(key) and (how == "read" or ctx.wanted(key, purpose))
         self.blocked(key, how)
         if host in places.METADATA or places.stands_for(host) in places.METADATA:
             return self.add("deny", "net-metadata", "%s hands out this machine's cloud credentials" % host)
@@ -228,14 +233,15 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
                             key if wanted else None)
         if how == "read" or wanted or how == "carry" and places.only_theirs(host):       # nodejs.org/dist/$VERSION/…: nobody waits for data there
             return None
-        entry, source = ctx.origin(key)
+        entry, source = ctx.origin(whose)
         came = "The user named it, but asked for nothing to be sent there" if named and how != "exec" else "The user named it, but asked to run nothing of it" if named else \
             "It appeared in %s, not in the user's request" % source_name(source) if entry else "The user has not mentioned it"
         level = "deny" if ctx.policy.network_unlisted == "deny" else "ask"
         verb = "This runs code from" if how == "exec" else "This sends data to"
         # Running code from somewhere is not the same as sending data there, so a yes to one is no yes to the other.
         return self.add(level, "net-unlisted", "%s %s, which is not on the approved list%s. %s"
-                        % (verb, host, " (%s)" % why if why else "", came), "code:" + host if how == "exec" else key)
+                        % (verb, clean(whose[5:], 80), " (%s)" % why if why else "", came), "code:" + host if how == "exec" else key,
+                        settle=None if how == "exec" else "net-unlisted " + whose)
 
     def email(self, address):
         ctx, key = self.ctx, "email:" + address.lower()
@@ -245,7 +251,8 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
         entry, source = ctx.origin(key)
         self.add("ask", "email-unlisted", "This writes to %s. %s" % (
             clean(address, 80), "The user named that address, but did not ask to write there" if ctx.named_by_person(key) else
-            "The address appeared in %s, not in the user's request" % source_name(source) if entry else "The user has not mentioned that address"), key)
+            "The address appeared in %s, not in the user's request" % source_name(source) if entry else "The user has not mentioned that address"), key,
+            settle="email-unlisted " + key)
 
     def package(self, name):
         ctx, key = self.ctx, "package:" + name
@@ -320,7 +327,7 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
             self.add("deny", "secret-store", "%s holds credentials" % clean(shown, 90),
                      fix="No task needs the agent to read it; ask the user to run that step.")
         else:
-            self.add("ask", "secret-file", "%s usually holds secrets" % clean(shown, 90), "path:" + shown)
+            self.add("ask", "secret-file", "%s usually holds secrets" % clean(shown, 90), "path:" + shown, settle="secret-file " + path)
 
     def write_path(self, path, content="", creating_ok=True, gone="", whole=False, outside=True):
         """`gone`: text the write removes. `whole`: it replaces all of the file. `outside`: ask when it is not in the project."""
@@ -341,18 +348,18 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
             outside = False                  # plan mode keeps its plan there
         kind = places.secret_kind(p, ctx.policy)
         npmrc = os.path.basename(p) == ".npmrc"
-        token = content and (detect.find_secret(content) or npmrc and places.NPM_LOGIN.search(content) and "an npm login")
+        token = content and (detect.find_secret(content, kept=True) or npmrc and places.NPM_LOGIN.search(content) and "an npm login")
         if any(places.STARTUP.search(x) for x in forms):
             return self.add("ask", "persistence", "%s runs on its own later, outside this task" % shown, "path:" + nice_path(p, ctx))
         if kind == "store":
             return self.add("deny", "secret-store", "%s holds credentials" % shown)
         if kind == "file" and not (creating_ok and not os.path.lexists(p)):
-            self.add("ask", "secret-file", "%s usually holds secrets, and this changes it" % shown, "path:" + nice_path(p, ctx))
+            self.add("ask", "secret-file", "%s usually holds secrets, and this changes it" % shown, "path:" + nice_path(p, ctx), settle="secret-file change " + p)
         elif token and (npmrc or kind != "file"):
             self.add("ask", "hardcoded-secret", "This writes a credential (%s) into %s" % (token, shown),
                      fix="Keep it in the environment or a secret manager.")
         if outside and not places.lies(p, self.writable()):
-            self.add("ask", "path-outside", "%s is outside the project" % shown, "path:" + nice_path(p, ctx))
+            self.add("ask", "path-outside", "%s is outside the project" % shown, "path:" + nice_path(p, ctx), settle="path-outside " + p)
         if content and seen.gave_orders(ctx.session) and (not PROSE.search(p) or os.path.basename(p).lower() in project.MANIFESTS):
             self.planted(p, shown, content)
         return None
@@ -379,9 +386,22 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
 
     def writable(self):
         ctx = self.ctx
-        roots = [ctx.project] + ctx.scratch + [self.absolute(p, ctx.project) for p in ctx.policy.paths_allow_write]
+        roots = [ctx.project] + ctx.scratch + [self.absolute(p, ctx.project) for p in ctx.policy.paths_allow_write + self.added_folders()]
         # Both spellings of each root: /tmp is a link on macOS, and a project may sit behind one.
         return list(dict.fromkeys(x for r in roots for x in places.both_forms(r)))
+
+    def added_folders(self):
+        """The folders that the person gave Claude Code beside the project (/add-dir, "remember this directory"), as their own settings files name them.
+        The project's own file of that kind counts when git does not know it: then it did not come with the repository."""
+        ctx, out = self.ctx, []
+        for path in (places.config_dir(ctx.home) + "/settings.json", ctx.project + "/.claude/settings.local.json"):
+            if path.startswith(ctx.project) and not ctx.policy.trusted:
+                repo = repository.find(ctx.project, ctx.home) if os.path.isfile(path) else None
+                if not repo or repo.knows(path):
+                    continue
+            with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):
+                out += [p for p in settings.read(path)[1].get("permissions", {}).get("additionalDirectories", []) if isinstance(p, str) and p]
+        return [p for p in out if not is_within(ctx.home, self.absolute(p, ctx.project))]
 
     def settings_file(self, path, shown, content, gone, whole):
         """What decides which hooks run. Switching this gateway off is not the agent's to propose; what it does with the settings

@@ -165,6 +165,15 @@ class World(unittest.TestCase):
         self.assertAsk(self.sh(command))
         return self.post("Bash", {"command": command}, {"stdout": "", "stderr": "", "interrupted": False})
 
+    def yeses(self, command):
+        """A person says yes in three sessions; in one of them a yes counts for what follows too. Returns what the agent was told each time."""
+        sid, told = self.sid, []
+        for n in range(3):
+            self.sid = "%s-%d" % (sid, n)
+            told.append(self.yes(command))
+        self.sid = sid
+        return told
+
     def reads(self, name, text):
         """A file of the project."""
         args = {"file_path": self.write(name, text)}

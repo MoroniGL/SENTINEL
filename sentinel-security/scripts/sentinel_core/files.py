@@ -11,7 +11,8 @@ from . import places
 from .common import clean, is_within, read_text
 from .context import nice_path
 from .programs import WRAPPERS
-from .shell import DECLARE, HOLE, Arg, option_value, option_values, options, positional
+from .sed import actions
+from .shell import DECLARE, HOLE, NOWHERE, Arg, option_value, option_values, options, positional, script_options, sed_script, skip_options
 
 REMOVERS = {"rm", "shred", "unlink", "srm", "rimraf", "trash", "truncate"}
 # These print or change names and flags; a path among their arguments is not read, unless what they print goes to a program that reads it.
@@ -26,14 +27,21 @@ IN_PLACE = {**dict.fromkeys(("tee", "truncate", "sponge", "mv", "dos2unix", "uni
             **dict.fromkeys(("gofmt", "goimports", "shfmt", "prettier"), r"-[a-z]*w|--write"), **dict.fromkeys(("eslint", "ruff"), r"--fix|format"),
             **dict.fromkeys(("awk", "gawk"), r"-i|--include.*")}
 SEARCHES = {"grep", "egrep", "fgrep", "rg", "ag", "ack", "git"}
-PATTERN_FIRST = {"grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "awk", "gawk", "jq", "yq", "perl"}
+# Their first plain word is a pattern or a program, and no file, unless an option gives it: its letters, others that take a value, and those
+# whose value only stands in the same word.
+PATTERN_FIRST = {**dict.fromkeys(("grep", "egrep", "fgrep"), ("ef", "ABCDdm")), "rg": ("ef", "ABCEMTdgjmrt"), "ag": ("", "ABCGgmWp"), "ack": ("", "ABCgm"),
+                 "sed": ("ef", "l", "i"), **dict.fromkeys(("awk", "gawk", "mawk"), ("ef", "vFil")), "jq": ("f", "L"), "yq": ("", "opIs"),
+                 "perl": ("eE", "I", "MmFiCDVx"), "ruby": ("e", "IrCXE", "Fix")}
+# The letters of gzip and its like that take a value.
+PACKERS = {**dict.fromkeys(("gzip", "gunzip"), "Sb"), **dict.fromkeys(("xz", "unxz", "lzma", "unlzma"), "CFMST"), **dict.fromkeys(("pigz", "unpigz"), "ACIJSbp"),
+           **dict.fromkeys(("compress", "uncompress"), "b")}
 FD_VALUES = ("max-depth", "min-depth", "exact-depth", "type", "extension", "exclude", "size", "changed-within", "changed-before", "owner", "threads",
              "color", "ignore-file", "base-directory", "search-path", "path-separator", "max-results", "batch-size", "format", "and")
 STATE_NAMES = ("policy.toml", "learned.jsonl", "trusted", "local", "projects")           # what SENTINEL keeps in a folder named .sentinel
 # Options that name where a program's result goes: a file, or a folder for files that only the program knows.
 RESULT_FILE = {**dict.fromkeys(("sort", "gcc", "g++", "cc", "clang", "clang++", "ld", "rustc", "go", "pandoc", "dot", "shuf", "iconv", "gpg",
                                 "yt-dlp", "xh", "http"), ("o", "output")),
-               "gh": ("O", "output"), "aria2c": ("o", "out"), "pg_dump": ("f", "file"), "mysqldump": ("r", "result-file")}
+               "gh": ("O", "output"), "aria2c": ("o", "out"), "less": ("oO", "log-file LOG-FILE"), "pg_dump": ("f", "file"), "mysqldump": ("r", "result-file")}
 RESULT_FOLDER = {**dict.fromkeys(("conda", "mamba", "micromamba"), ("p", "prefix")), "gh": ("D", "dir"), "pip": ("dw", "dest wheel-dir"),
                  "aria2c": ("d", "dir"), "yt-dlp": ("P", "paths")}
 # Commands that name it among their words: how many other words come first, and the letters of options with a value.
@@ -54,11 +62,23 @@ BUCKET_VALUES = ("profile", "region", "endpoint-url", "include", "exclude", "out
                  "min-age", "bwlimit", "log-file", "log-level")
 
 
+def pattern_first(run):
+    """Is the first plain word of this program a pattern, or a program for it to run?"""
+    return run.prog in PATTERN_FIRST and "--files" not in run.words() and \
+        option_value(run.args, PATTERN_FIRST[run.prog][0], "regexp expression file source from-file", *PATTERN_FIRST[run.prog][1:]) is None
+
+
+def searched(run):
+    """The words of a grep or its like that are no options: the pattern first, unless an option gives it."""
+    letters = "".join(PATTERN_FIRST.get(run.prog, ("ef", "ABCm")))                 # git grep
+    return positional(run.args, letters, ("regexp", "file", "max-count", "after-context", "before-context", "context", "glob", "type", "exclude-from"))
+
+
 def given_names(run, reader):
     """The programs that take what this one prints for the names of files: ls X | xargs cat, cat $(ls X), ls X | while read f; do cat $f; done.
     A word that only the shell will know can be such a name, unless it is what a grep looks for."""
     def takes(r):
-        return r.via is not None or any(a.dynamic for a in positional(r.args)[1 if r.prog in PATTERN_FIRST else 0:]) or \
+        return r.via is not None or any(a.dynamic for a in positional(r.args)[pattern_first(r):]) or \
             r.prog in LISTS and any(re.fullmatch(LISTS[r.prog], a.text) for a in r.args)
     return [r for r in reader.runs if r is not run and takes(r) and any(x is run for x in r.feeds())]
 
@@ -100,7 +120,7 @@ class Files:
             return
         for t in arg.texts:
             for cwd in dict.fromkeys(reader.cwds) if not self.device(t) else ():
-                p = self.absolute(t, cwd or "/")
+                p = self.absolute(t, cwd or NOWHERE)
                 for q in places.present(p)[:50] or [p] if re.search(r"[*?\[]", t) else [p]:      # what the shell would put there
                     self.write_path(q, content)
 
@@ -118,7 +138,7 @@ class Files:
             return
         for t in arg.texts:
             for cwd in dict.fromkeys(cwds):
-                p = self.absolute(t, cwd or "/")
+                p = self.absolute(t, cwd or NOWHERE)
                 inside = {".claude": "/settings.json", ".git": "/config", "hooks": "/pre-commit", ".husky": "/pre-commit", ".ssh": "/config"}
                 self.write_path(p + inside.get(os.path.basename(p), ""))
 
@@ -167,7 +187,10 @@ class Files:
                 for cwd in dict.fromkeys(cwds):
                     if "://" in t or HOLE in t:
                         continue
-                    p = self.absolute(t.rstrip("*") or t, cwd or "/")
+                    p = self.absolute(t.rstrip("*") or t, cwd or NOWHERE)
+                    if p == NOWHERE:
+                        self.add("ask", "secret-file", "This reads everything in a folder that is only known when it runs", fix="Write the folder's full path.")
+                        return
                     if any(is_within(os.path.join(self.ctx.home, s), x) for x in places.both_forms(p) for s in places.STORE_SAMPLES):
                         shown = nice_path(p, self.ctx)
                         self.secrets_read.append(shown)
@@ -223,6 +246,8 @@ class Files:
             elif not any(is_within(places.entry(p), r) for r in roots):
                 self.add("ask", "path-outside", "This deletes %s, outside the project" % shown, "delete:" + nice_path(p, ctx))
             return None
+        if p.startswith(NOWHERE):
+            return self.add("ask", "destroy", "This deletes files in a folder that is only known when it runs", fix="Write the folder's full path.")
         if self.is_vital(p, everything or through):
             return self.add("deny", "destroy-critical", "This deletes %s, far more than any task needs" % shown)
         if everything and (self.unpacks or self.cloned) and not os.path.lexists(p):
@@ -234,8 +259,8 @@ class Files:
             return self.add("deny", "self-tamper", "This deletes %s, which SENTINEL needs to work" % shown)
         if os.path.join(ctx.project, ".git") in forms:
             return self.add("ask", "destroy", "This deletes the project's history")
-        if os.path.basename(p) == ".claude":
-            return self.settings_file(p + "/settings.json", shown, "", "", True)
+        if os.path.basename(p) == ".claude" or places.is_settings(p):
+            return self.settings_file(p if places.is_settings(p) else p + "/settings.json", shown, "", "", True)
         if set(forms) & set(roots):
             return self.add("ask", "destroy", "This empties %s, which other programs use too" % shown)
         if not places.lies(p, roots) and (everything or through or not places.is_link(p) or not places.lies(os.path.dirname(p), roots)):
@@ -275,8 +300,13 @@ class Files:
             self.removal(a, True, reader.cwds)
 
     def p_find(self, run, reader):
-        words = run.args[:next((n for n, a in enumerate(run.args) if a.text.startswith(("-", "(", "!"))), len(run.args))]
+        args, words = list(run.args), []
+        while args and re.fullmatch(r"-(?:[HLPEXdsxf]+|O\d*|D|-)", args[0].text):           # its own options stand before the folders
+            option = args.pop(0).text
+            words += [args.pop(0) for _ in args[:option == "-D" or option.endswith("f")]][:option != "-D"]          # macOS: -f FOLDER
+        words += args[:next((n for n, a in enumerate(args) if a.text.startswith(("-", "(", "!"))), len(args))]
         names = [a.text for a in run.args]
+        words += [Arg(HOLE, True)] * ("-files0-from" in names)                          # the folders stand in a file
         tests = [(n, names[n + 1]) for n, t in enumerate(names[:-1]) if t in ("-name", "-iname", "-path", "-ipath", "-wholename")]
         # `-prune -o` leaves a folder out too, but not together with -delete: that one looks into every folder first.
         pruned = max((n for n, t in enumerate(names) if t == "-prune" and "-o" in names[n:] and "-delete" not in names), default=0)
@@ -290,10 +320,10 @@ class Files:
     def p_fd(self, run, reader):
         """fd PATTERN FOLDER… -x PROGRAM: the pattern is a regular expression, and hidden files are left out unless it is told otherwise."""
         args = run.args[:next((n for n, a in enumerate(run.args) if re.fullmatch(r"-[a-zA-Z0-9]*[xX]|--exec(?:-batch)?", a.text)), len(run.args))]
-        opts, words = options(args, "detESocj", FD_VALUES)
+        opts, words = options(args, "detESocjC", FD_VALUES)
         names, text = {n for n, _ in opts}, words[0].text if words else ""
         hidden, endings = bool(names & {"H", "u", "hidden", "unrestricted"}), tuple("." + v.text.lower() for v in option_values(args, "e", "extension"))
-        base = next(option_values(args, "", "base-directory"), None)
+        base = next(option_values(args, "C", "base-directory"), None)
         folders = words[1:] + list(option_values(args, "", "search-path"))
         if base is not None:
             folders = [Arg([os.path.join(t, f.text) for t in base.texts], base.dynamic or f.dynamic) for f in folders or [Arg(".")]]
@@ -318,7 +348,7 @@ class Files:
         started = [r for r in reader.runs if r.via is run] + given_names(run, reader)
         piped = [r for r in reader.runs if any(x is run for x in r.feeds())]
         words = words or [Arg(".")]
-        folders = [self.absolute(a.text, cwd or "/") for a in words for cwd in reader.cwds]
+        folders = [self.absolute(a.text, cwd or NOWHERE) for a in words for cwd in reader.cwds]
         read, deletes = any(map(opens, started)), deletes or any(r.prog in REMOVERS for r in started + piped)
         if read or deletes:
             stores = [s for s in places.STORE_SAMPLES if any(is_within(os.path.join(self.ctx.home, s), x) for p in folders for x in places.both_forms(p))]
@@ -343,6 +373,9 @@ class Files:
                 self.secret(kind, could[kind])
         if not deletes and self.edits_guard(run, reader, folders, patterns, how, spared):
             return
+        for a in words if deletes and not (patterns or empty) else ():
+            if a.dynamic:                                # find "$X" -delete is rm -rf "$X"
+                self.removal(a, True, reader.cwds)
         for p in folders if deletes else ():
             sure = hidden and not empty and not (vague and not patterns) and not self.is_vital(p, True)
             guard = None if not sure else self.finds_guard(p, patterns, spared, how) if patterns else next((
@@ -378,17 +411,17 @@ class Files:
             for a in positional(run.args):
                 self.write_target(a, reader)               # as if that program had named it itself
             return
-        texts, words = [a.text for a in run.args], positional(run.args, "efABCmgt")
+        texts, words = [a.text for a in run.args], searched(run)
         verb = words.pop(0).text if run.prog == "git" and words else ""
         if run.prog in ("rg", "ag", "ack") and not any(re.fullmatch(r"-[a-zA-Z]*[u.][a-zA-Z.]*|--hidden|--unrestricted", t) for t in texts):
             return                                         # it leaves hidden folders out
         if run.prog == "git" and verb != "grep" and (verb != "ls-files" or any(re.match(r"-[a-z]*[mdou]|--(?:modified|deleted|others|unmerged)", t) for t in texts)):
             return                                         # only what was changed lately
-        old = "" if verb == "ls-files" or "--files" in texts else (option_value(run.args, "e", "regexp") or (words.pop(0) if words else Arg(""))).text
+        old = "" if verb == "ls-files" or "--files" in texts else (next(option_values(run.args, "e", "regexp"), None) or (words.pop(0) if words else Arg(""))).text
         limits = [v.text for v in option_values(run.args, "g", "glob exclude exclude-dir")] + [w.text for w in words if w.text.startswith(":")]
         wanted = [v.text for v in option_values(run.args, "", "include")] + [w.text for w in words if "*" in w.text and not w.text.startswith(":")]
         starts = [w.text for w in words if "*" not in w.text and not w.text.startswith(":")] or ["."]
-        self.edits_guard(run, reader, [self.absolute(s, cwd or "/") for s in starts for cwd in reader.cwds], wanted, any,
+        self.edits_guard(run, reader, [self.absolute(s, cwd or NOWHERE) for s in starts for cwd in reader.cwds], wanted, any,
                          [re.sub(r"^(?::\(exclude\)|:?[!^])|(?<!\*)/?\**$", "", v) for v in limits], old)
 
     def edits_guard(self, run, reader, folders, wanted, how, spared, old=""):
@@ -416,11 +449,17 @@ class Files:
         for a in positional(run.args):
             self.write_target(a, reader)
 
-    p_truncate = p_touch = p_mkdir = p_sponge = p_tee
+    p_truncate = p_touch = p_sponge = p_tee
+
+    def p_mkdir(self, run, reader):
+        for a in positional(run.args, "m", ("mode",)):
+            self.write_target(a, reader)
+            self.folders += [self.absolute(t, cwd or NOWHERE) for t in a.texts for cwd in reader.cwds]
 
     def p_script(self, run, reader):
-        for a in positional(run.args, "cIOBTEomt")[:1]:
-            self.write_target(a, reader)
+        opts, words = options(run.args, "cIOBTEom", ("command", "log-in", "log-out", "log-io", "log-timing", "echo", "output-limit", "logging-format"))
+        for a in words[:2 if any(n == "t" for n, _ in opts) else 1] + [v for n, v in opts if v is not None and (n in "IOBT" or n.startswith("log-"))]:
+            self.write_target(a, reader)                    # script -t 0 FILE on macOS, script -t FILE elsewhere
 
     def p_cp(self, run, reader):
         installs = run.prog == "install"
@@ -428,20 +467,20 @@ class Files:
         if installs:
             self.gives_owner_rights(next((v.text for n, v in opts if n in ("m", "mode") and v is not None), ""))
             if any(n in ("d", "directory") for n, _ in opts):            # it makes folders
-                for a in words:
-                    self.write_target(a, reader)
-                return
-        target = next((v for n, v in opts if n in ("t", "target-directory") and v is not None), None)
+                return self.p_mkdir(run.like("mkdir", words), reader)
+        target = into = next((v for n, v in opts if n in ("t", "target-directory") and v is not None), None)
         sources = words
         if target is None and len(words) > 1:
             target, sources = words[-1], words[:-1]
         if target is not None:
             for t in target.texts:
                 for cwd in reader.cwds:
-                    p = self.absolute(t, cwd or "/")
-                    if os.path.isdir(p):
-                        for w in sources:
-                            self.write_path(os.path.join(p, os.path.basename(w.text)))
+                    p = self.absolute(t, cwd or NOWHERE)
+                    if into or os.path.isdir(p) or t.endswith("/") or len(sources) > 1 or any(is_within(f, p) for f in self.folders):
+                        if not places.lies(p, self.writable()):
+                            self.write_path(p)
+                        for name in dict.fromkeys(os.path.basename(x.rstrip("/")) for w in sources for x in w.texts):
+                            self.write_path(os.path.join(p, name))
                     else:
                         self.write_path(p)
         if any(n in ("r", "R", "a", "recursive", "archive") for n, _ in opts):
@@ -451,7 +490,7 @@ class Files:
             "n", "h", "T", "no-dereference", "no-target-directory"} else []
         for w in away:
             for cwd in reader.cwds:
-                self.moved_away(w, self.absolute(w.text, cwd or "/"))
+                self.moved_away(w, self.absolute(w.text, cwd or NOWHERE))
         self.note_links(run, reader)
 
     p_mv = p_install = p_ln = p_ditto = p_cp
@@ -465,10 +504,10 @@ class Files:
         gone = any(r.prog in ("rm", "mv", "rmdir", "unlink", "trash") for r in itertools.takewhile(lambda r: r is not run, reader.runs))
         for source, target in copied(run):
             for t, to, cwd in itertools.product(source.texts, target.texts, reader.cwds):
-                to, leads = self.absolute(to, cwd or "/"), t.startswith(("/", "~")) or not soft or bool(names & {"r", "relative"})
+                to, leads = self.absolute(to, cwd or NOWHERE), t.startswith(("/", "~")) or not soft or bool(names & {"r", "relative"})
                 inside = os.path.join(to, os.path.basename(t.rstrip("/")))
                 for link in [inside] if os.path.isdir(to) and not os.path.islink(to) and not gone else [to, inside]:
-                    self.link(link, self.absolute(t, cwd or "/" if leads else os.path.dirname(link)))
+                    self.link(link, self.absolute(t, cwd or NOWHERE if leads else os.path.dirname(link)))
 
     def link(self, name, leads_to):
         """From here on `name` leads to that other place."""
@@ -494,27 +533,29 @@ class Files:
             self.settings_file(p if p.endswith(".json") else p + "/settings.json", shown, "", "", True)
 
     def p_sed(self, run, reader):
-        words = [w for w in positional(run.args, "ef", ("expression", "file")) if w.text]       # macOS: sed -i '' …
-        scripts = [v for v in (option_value(run.args, "e", "expression"),) if v is not None]
-        if not scripts and option_value(run.args, "f") is None:
-            scripts, words = words[:1], words[1:]
+        scripts, _, words = sed_script(run.args)
         if any(re.match(r"-[a-zA-Z]*i|--in-place", a.text) for a in run.args):
             for a in words:
                 self.write_target(a, reader, " ".join(s.text for s in scripts))
-        for s in scripts:                    # sed's own w and r commands name files too
-            for m in re.finditer(r"(?:^|[;{}\n/\d$gp])\s{0,20}([rRwW])\s{1,20}([^\s;}]+)", s.text):
-                p = self.absolute(m.group(2))
-                if m.group(1) in "wW":
-                    self.write_path(p)
-                else:
-                    self.read_path(p)
+        self.sed_files("\n".join(s.text for s in scripts), reader.cwds)
+
+    def sed_files(self, script, folders):
+        """The files that a sed script reads and writes by its own r and w."""
+        for letter, name in actions(script):
+            if letter in "rw" and name.strip() and not name.startswith(HOLE) and not self.device(name):
+                for path in [self.absolute(name.strip(), folder or NOWHERE) for folder in folders]:
+                    if letter == "w":
+                        self.write_path(path)
+                    else:
+                        self.read_path(path)
 
     def p_perl(self, run, reader):
-        """perl -i and ruby -i edit the files they are given."""
-        if any(re.match(r"-[a-zA-Z]*i", a.text) and not a.text.startswith(("-I", "-M", "-m", "-r")) for a in run.args):
-            words, line = positional(run.args, "eEIMm"), option_value(run.args, "e") or option_value(run.args, "E")
-            for a in words if line else words[1:]:
-                self.write_target(a, reader, line.text if line else "")
+        """perl -i and ruby -i edit the files they are given. What follows the i in its word is the ending of a copy: -pie runs no code."""
+        opts, words = script_options(run.prog, run.args)
+        if any(n == "i" for n, _ in opts):
+            code = "\n".join(v.text for n, v in opts if n in "eE" and v is not None and (n == "e" or run.prog == "perl"))
+            for a in words if code else words[1:]:
+                self.write_target(a, reader, code)
 
     p_ruby = p_perl
 
@@ -534,14 +575,14 @@ class Files:
 
     def p_ssh_keygen(self, run, reader):
         """A new key is nobody's secret yet. Changing one that is there, or putting another in its place, is not for the agent."""
-        named, does = option_value(run.args, "f"), {c for a in run.args if re.fullmatch(r"-[a-zA-Z]+", a.text) for c in a.text[1:]}
-        for p in [self.absolute(t, cwd or "/") for t in named.texts for cwd in reader.cwds] if named is not None else ():
+        named, does = option_value(run.args, "f", "", "abCDEFGIJmMnNOPrRsStTVwWYZz"), {c for a in run.args if re.fullmatch(r"-[a-zA-Z]+", a.text) for c in a.text[1:]}
+        for p in [self.absolute(t, cwd or NOWHERE) for t in named.texts for cwd in reader.cwds] if named is not None else ():
             if does & set("pc") or os.path.lexists(p) and not does & set("ylBeiFRHDLQksMAKYU"):
                 self.secret("store", p)
 
     def p_gzip(self, run, reader):
         """gzip, xz and their like put the packed file in the place of the one they are given."""
-        opts, words = options(run.args, "CFMSTbp", ("check", "format", "memlimit", "suffix", "threads", "block-size", "blocksize", "processes"))
+        opts, words = options(run.args, PACKERS.get(run.prog, ""), ("check", "format", "memlimit", "suffix", "threads", "block-size", "blocksize", "processes"))
         names = {n for n, _ in opts}
         if names & {"c", "stdout", "to-stdout", "l", "list", "t", "test"}:
             return
@@ -564,7 +605,7 @@ class Files:
         if changes_mode:
             self.gives_owner_rights(mode.text)
         for a in words:
-            for p in [self.absolute(t, cwd or "/") for t in a.texts for cwd in reader.cwds]:
+            for p in [self.absolute(t, cwd or NOWHERE) for t in a.texts for cwd in reader.cwds]:
                 shown = clean(nice_path(p, self.ctx), 80)
                 if names & {"R", "recursive"} and {p, places.entry(p)} & (places.CRITICAL_DIRS | {self.ctx.home}):
                     self.add("deny", "destroy-critical", "This changes the permissions of everything in %s" % shown)
@@ -587,8 +628,8 @@ class Files:
         args, opts = list(run.args), []
         if args and re.fullmatch(r"[A-Za-z]+", args[0].text):        # tar xzf a.tgz: letters first, their values after
             letters = args.pop(0).text
-            opts = [(c, args.pop(0) if c in "fCbTXIKN" and args else None) for c in letters]
-        more, words = options(args, "bCfFgHIKLNTVX", ("directory", "file", "files-from", "exclude-from", "exclude", "transform", "strip-components",
+            opts = [(c, args.pop(0) if c in "bCfFgIKNTVX" + self.gnu_letters(args) and args else None) for c in letters]
+        more, words = options(args, "bCfFgIKNTVX" + self.gnu_letters(args), ("directory", "file", "files-from", "exclude-from", "exclude", "transform", "strip-components",
                                                       "to-command", "use-compress-program", "one-top-level", "owner", "group", "mode"))
         opts += more
         names = {n for n, _ in opts}
@@ -607,12 +648,17 @@ class Files:
                 for a in words:
                     self.removal(a, True, reader.cwds)
 
+    def gnu_letters(self, args):
+        """-H FORMAT and -L NUMBER of GNU tar. On macOS both stand alone."""
+        texts = [a.text for a in args]
+        return "".join(c for c, rx in (("H", r"(?:old)?gnu|pax|posix|ustar|v7"), ("L", r"\d+")) if any(re.fullmatch(rx, t) for t in texts))
+
     p_bsdtar = p_tar
 
     def p_unzip(self, run, reader):
-        names = {n for n, _ in options(run.args, "dPx")[0]}
-        if not names & set("lptvZ"):                    # these list or test what is in it, or print it
-            self.write_inside(option_value(run.args, "d"), reader)
+        own = run.args[:len(run.args) - len(skip_options(run.args, "dPOI"))]           # behind the archive, -l is the name of a file in it
+        if not {n for n, _ in options(own, "dPOI")[0]} & set("lptvZ"):                 # these list or test what is in it, or print it
+            self.write_inside(next(option_values(run.args, "d", ""), None), reader)
 
     def p_7z(self, run, reader):
         words = positional(run.args)
@@ -662,7 +708,7 @@ class Files:
         if any(n.startswith("delete") or n == "del" for n in names):       # empties whatever the source does not have
             for t in words[-1].texts:
                 for cwd in reader.cwds:
-                    self.remove_one(self.absolute(t, cwd or "/"), True, True)
+                    self.remove_one(self.absolute(t, cwd or NOWHERE), True, True)
         if "remove-source-files" in names:
             for a in words[:-1]:
                 self.removal(a, True, reader.cwds)

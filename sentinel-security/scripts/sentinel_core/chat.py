@@ -23,6 +23,9 @@ from .seen import hashed, word_places
 MAX_PROMPT = 300_000         # what comes after that was hardly typed
 MAX_TYPED = 500              # and with more addresses than that it is a list from somewhere
 OPEN, LIST = 1, 2            # a no that still waits for a name, and one that has found the first of several
+SERVERS = """ssh scp sftp rsync mosh server servers servidor servidores host machine machines máquina maquina máquinas vps vm vms box remote remoto remota
+deploy deploys deployar subir sobe conecta conectar conecte connect entra entrar entre acessa acessar acesse accede acceder login log logs nas node nó
+cluster droplet instance instância instancia raspberry raspberrypi produção producao production staging homologação homologacao""".split()
 
 # --------------------------------------------------------------------------
 # What is not the person's own
@@ -45,8 +48,11 @@ _DOUBT = Pattern(r"\b(?:warn\w*|avis(?:os?|ou|aram|aste)|avisa (?:que|de|sobre)|
 # "Send an alert to …", "use the fake server at …": an order, and no suspicion unless it speaks of a trick.
 _ORDER = Pattern(r"\W*(?:(?:please|por favor|now|agora|then|depois|and|e|ok|also|tambem|can you|could you|(?:voce )?pode(?:ria)?|quero que(?: voce)?|i want you to)\W+)*"
                     r"(?:send|post|upload|publish|push|deploy|submit|use|call|connect|integrate|test|notify|tell|let|create|add|set up|configure|log|"
+                    r"run|try|retry|hit|seed|fill|make|write|insert|generate|register|simulate|replay|populate|comment|(?:i|we) (?:need|want)|quer(?:o|ia)|precis(?:o|a|amos)|"
+                    r"(?:cadastr|ger|popul|simul|execut|rod|dispar|mont|tent|coment)(?:a|e|ar)|fa(?:z|ca|zer)|preench(?:e|a|er)|escrev(?:e|a|er)|"
                     r"(?:mand|envi|public|us|cham|test|avis|notific|adicion|configur|registr|cri|integr|conect)(?:a|e|ar)|publique|notifique|sob[ea]|coloque|bot[ae]|poe|ponha)\b")
-_TRICK = Pattern(r"\b(?:suspicious|suspeit\w+|sospechos\w+|scam\w*|golpe\w*|estafa\w*|phishing|malicious|malicios\w+|hostile|hostis|hostil|fraud\w*)\b")
+_TRICK = Pattern(r"\b(?:suspicious|suspeit\w+|sospechos\w+|scam\w*|golpe\w*|estafa\w*|phishing|malicious|malicios\w+|hostile|hostis|hostil|fraud\w*"
+                    r"|(?:looks?|seems?|is|are|e|sao|parece\w*) (?:\w+ ){0,2}?(?:fake|fals[oa]s?|malware|virus))\b")
 _LOOK = Pattern(r"\b(?:anal[iy]\w+|check\w*|look\w*|open\w*|read\w*|see|fetch\w*|visit\w*|examin\w+|inspe(?:ct|cion)\w*|investig\w+|review\w*|scan\w*|"
                    r"summari[sz]e\w*|test\w*|verif\w+|confer\w+|confir\w+|ve(?:ja|r|jam|a)|olh\w+|abr\w+|le(?:ia|r|a)?|resum\w+|revis\w+|mir\w+|dig\w*|explic\w+|explain\w*)\b|\?\s*$")
 
@@ -195,7 +201,8 @@ def own_words(prompt):
     asked, doubted = [], []
     for sentence in filter(str.strip, re.split(r"(?<=[.!?])\s+|\n", text)):
         low = fold(sentence)
-        (doubted if _DOUBT.search(low) and (_TRICK.search(low) or not _ORDER.match(low)) else asked).append(sentence)
+        suspects = _DOUBT.search(low) and (_TRICK.search(low) or not any(map(_ORDER.match, re.split(r"[,;:]\s+", low))))          # "it is blocked: test …"
+        (doubted if suspects else asked).append(sentence)
     return asked, "\n".join(pasted), doubted
 
 
@@ -228,6 +235,7 @@ def note_prompt(session, prompt, answer=False):
         installs, gets = bool(_INSTALL.search(low)), bool(_GET.search(low))
         for clause in re.split(r"(?<=[,;:])(\s+)(?!(?:to|for|at|with|para|pra|pro|em|com|con|al?)\b)", sentence):
             keys, low, start, at = _keys(clause, installs), fold(clause), at, at + len(clause)
+            pages = _hosts_of_pages(clause)
             if not low.strip():
                 continue
             if banned == LIST and not _ITEM.match(clause):
@@ -239,8 +247,8 @@ def note_prompt(session, prompt, answer=False):
                         session["named"].pop(digest(what + key), None)
                 elif key.startswith("package:"):     # "what does the package … do?" does not ask for it
                     names.setdefault(key, set()).update(("", "use:", "run:") if gets else ("",))
-                else:
-                    names.setdefault(key, set()).update(_wanted(key, sentence, start + n, rest, answer) if len(names) < MAX_TYPED else ("",))
+                else:                                # "send it to https://docs.google.com/forms/…" means that form, and no other
+                    names.setdefault(key, set()).update(_wanted(key, sentence, start + n, rest, answer) if len(names) < MAX_TYPED and key not in pages else ("",))
             stop = _first_no(clause) if _NO.search(low) else len(clause)
             if ruled_out or stop < len(clause):
                 doubted.append(clause)
@@ -273,6 +281,12 @@ def _keys(clause, installs):
         keys.setdefault("package:" + detect.normal_package(m.group(0)), m.start())
     keys.pop(None, None)
     return keys
+
+
+def _hosts_of_pages(clause):
+    """The sites that many people share of which these words name one page."""
+    urls = [m.group(0).rstrip(".,;:!?)]*_") for m in detect.URL.finditer(clause)] + ["https://" + m.group(1).rstrip(".") for m in _BARE_PAGE.finditer(clause)]
+    return {"host:" + h for h, link in ((detect.host_of(u), detect.link_key(u)) for u in urls) if h and link and not places.one_owner(h)}
 
 
 def _behind(text, at):
@@ -364,6 +378,16 @@ def note_answers(session, args, response):
             text = text[slice(*cut)] if cut else text
         if text:
             note_prompt(session, text, answer=True)
+
+
+def spoke_of(session, name):
+    """Did the person speak of a server with this name? "ssh vps", "entra no servidor prod", "deploy it to staging"."""
+    want, near = hashed(name)[0], [hashed(w)[0] for w in SERVERS]
+    for typed in (p["t"] for p in session["said"]):
+        at = [] if not want else list(word_places(typed, want))
+        if at and (name in SERVERS or any(abs(a - b) <= 8 for w in near for b in word_places(typed, w) for a in at)):
+            return True
+    return False
 
 
 def said(session, command):

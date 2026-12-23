@@ -1,6 +1,7 @@
 """What a decision depends on, and what a decision is."""
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import os
 import re
@@ -80,8 +81,6 @@ class Context:
         self.state = list(dict.fromkeys([policy.state, *homes, os.path.join(self.root, ".sentinel"), os.path.join(self.project, ".sentinel")]))
         self.private = [os.path.join(home, name) for home in homes for name in ("local", "projects")]        # not even for reading
         self.cli = os.path.join(policy.script_dir, "sentinel.py")
-        # The gateway that the person installed for all their projects, beside one in this project. It answers for its own commands.
-        self.other_cli = os.path.realpath(os.path.join(places.config_dir(self.home), "skills", "sentinel-security", "scripts", "sentinel.py"))
         self.blocks = {r["key"]: r for r in learned.active("block")}
         self.allows = {r["key"] for r in learned.active("allow") if r["scope"] in (policy.scope, "all")}
         self.unchecked = bool(session.get("_missed"))        # the session has met something that nobody could check
@@ -106,7 +105,15 @@ class Context:
     def wanted(self, key, to="use:"):
         """Did the person name this to have it used? "Summarize https://…" gives no right to send something there. What the project
         uses anyway needs no more than the name."""
-        return self.named_at(key, to) > 0 or self.named_by_person(key) and bool(self.familiar(key))
+        return self.named_at(key, to) > 0 or self.named_by_person(key) and self.in_use_here(key)
+
+    def in_use_here(self, key):
+        """Everybody knows docs.google.com. That says nothing about whose page there is meant, so only what this project uses counts."""
+        kind, _, value = key.partition(":")
+        if kind != "host" or places.one_owner(value) or places.is_local(value):
+            return bool(self.familiar(key))
+        return key in self.allows or match_host(value, self.policy.network_allow) or value in {a.split("/")[0] for a in project.own_addresses(self.root)} or \
+            bool(project.in_use([key], self.root, seen.written(self.session)))
 
     def to_look_at(self, key, pages=()):
         """Did the person ask what this address is about? Then it may be read, and that is all. Of `pages`, only the very ones that
@@ -187,6 +194,24 @@ def written_out(arg):
 
 
 PLAIN_PYTHON = Pattern(r"(?:(?:/usr(?:/local)?|/opt/homebrew)?/bin/)?python3?(?:\.\d{1,2})?")
+
+
+def gateways(home, *projects):
+    """The programs of all gateways that may be installed side by side: the person's own, the plugin, and one in a project.
+    Each of them asks the person about its own commands, and the others have to let those through."""
+    config, lists = places.config_dir(home), []
+    for name in ("installed_plugins.json", "known_marketplaces.json"):       # a plugin from a folder on this machine runs from there
+        with contextlib.suppress(OSError, ValueError):
+            with open(os.path.join(config, "plugins", name), encoding="utf-8") as fh:
+                lists.append(fh.read(1_000_000))
+    folders = [os.path.join(f, "skills") for f in (config, *(p + "/.claude" for p in projects))] + [
+        f for text in lists if "sentinel" in text for f in re.findall(r'"install(?:Path|Location)":\s*"([^"]+)"', text)]
+    return list(dict.fromkeys(os.path.realpath(os.path.join(f, "sentinel-security", "scripts", "sentinel.py")) for f in folders))
+
+
+def others_call(run, clis, cwds):
+    """The words for one of these gateways, when a run starts it plainly."""
+    return next((words for cli in clis for words in [own_call(run, cli, cwds)] if words is not None), None)
 
 
 def own_call(run, cli, cwds):

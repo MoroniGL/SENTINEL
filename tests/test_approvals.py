@@ -48,7 +48,7 @@ class TheHookIsClaudeCodes(World):
         self.assertDeny(self.sh("sh run.sh"), "control")
 
     def test_looking_is_still_free(self):
-        """These have to pass before and after the fix."""
+        """What only shows something, and a program of the project that has the same name."""
         self.start()
         for command in (CLI + " status", CLI + " --project . status", CLI + " pending; " + CLI + " rules", CLI + " report | head -5", CLI,
                         CLI + " allow --help", "timeout 5 " + CLI + " status", "python3 tools/sentinel.py stop", "git log -- sentinel.py"):
@@ -259,8 +259,7 @@ class TwoGateways(World):
 
     def test_a_proposal_of_the_users_gateway_can_be_approved(self):
         self.start()
-        for _ in range(3):
-            self.yes(SUPPLIER)
+        self.yeses(SUPPLIER)
         code, out = self.person("approve", self.of("proposal")[0]["id"])
         self.assertEqual(code, 0, out)
         self.assertPass(self.sh(SUPPLIER))
@@ -277,8 +276,7 @@ class AnotherProject(World):
 
     def test_a_proposal_says_which_project_it_is_for(self):
         self.start()
-        for _ in range(3):
-            self.yes(SUPPLIER)
+        self.yeses(SUPPLIER)
         key = self.of("proposal")[0]["id"]
         self.assertNotIn("another project", self.person("pending")[1])
         self.project = os.path.join(self.top, "second")

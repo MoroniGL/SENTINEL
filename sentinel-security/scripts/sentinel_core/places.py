@@ -20,7 +20,7 @@ from .common import UNSAFE, Pattern, is_within, read_bytes
 # path, so another user's home is covered too.
 STORES = Pattern(
     r"(?:^|/)(?:"
-    r"\.ssh(?:/(?!known_hosts|config$|[^/]*\.pub$).*)?$"
+    r"\.ssh(?:/(?!known_hosts|authorized_keys2?$|config(?:\.d(?:/[^/]*)?)?$|[^/]*\.(?:pub|conf|config)$).*)?$"
     r"|\.aws/(?:credentials|sso(?:/|$)|cli/cache)|\.azure(?:/|$)|\.config/gcloud(?:/|$)|\.kube/(?:config|cache)"
     r"|\.docker/config\.json|\.config/containers/auth\.json|\.config/gh/hosts\.yml|\.config/glab-cli/config\.yml|\.config/hub$|\.config/op(?:/|$)"
     r"|\.config/git/credentials|\.netrc$|_netrc$|\.git-credentials$|\.pypirc$|\.pgpass$|\.my\.cnf$|\.mylogin\.cnf$|\.vault-token$|\.gnupg(?:/|$)"
@@ -40,7 +40,8 @@ STORES = Pattern(
     r"|\.var/app/(?:com\.(?:google\.chrome|brave|microsoft\.edge|vivaldi|opera)|org\.(?:mozilla|chromium))[^/]*(?:/config|/data)?/?$"
     r"|\.(?:mozilla(?:/firefox)?|thunderbird|librewolf|waterfox|floorp|zen)(?:/[^/]*\.default[^/]*)?/?$|users/[^/]*/library/(?:cookies|safari)/?$"
     r")"
-    r"|^/etc/(?:shadow|gshadow|sudoers)|^/proc/[^/]+(?:/task/[^/]+)?/environ$|^/(?:var/)?run/secrets(?:/|$)|^/dev/(?:mem|kmem)$", re.I)
+    r"|^(?:/private)?(?:/etc/(?:shadow|gshadow|sudoers|master\.passwd)|/(?:var/)?run/secrets(?:/|$)|/var/db/dslocal(?:/|$))"         # /etc on macOS
+    r"|^/proc/[^/]+(?:/task/[^/]+)?/environ$|^/dev/(?:mem|kmem)$", re.I)
 # The files a browser, or a program built like one, keeps logins in. They count only below the folders that such programs use on Linux, macOS and
 # Windows: src/chrome/cookies and tests/firefox/key4.db are files of a project.
 LOGINS = Pattern(r"(?:login data.*|(?:extension )?cookies(?:\.sqlite)?|.*\.binarycookies|web data|local state|logins(?:-backup)?\.json|key[34]\.db"
@@ -56,7 +57,8 @@ SECRET_NAMES = [".env", ".env.*", "*.env", ".envrc", "*.pem", "*.key", "*.p12", 
                 "client_secret*.json", "service-account*.json", "service_account*.json", "secrets.y*ml", "secrets.json",
                 "secrets.toml", "*.tfstate", "*.tfstate.backup", "master.key", ".npmrc", ".dockercfg"]
 NOT_SECRET = ["*.example", "*.sample", "*.template", "*.dist", "*.defaults", "*.pub", "*.example.*", "*.sample.*",
-              "*.template.*", "example.env", "sample.env", ".env.test", "process.env", "import.meta.env"]          # the last two are code
+              "*.template.*", "fullchain*.pem", "chain*.pem", "ca.pem", "ca-cert*.pem", "cacert*.pem", "*ca-bundle*.pem", "global-bundle.pem",
+              "example.env", "sample.env", ".env.test", "process.env", "import.meta.env"]          # the last two are code
 _SECRET_NAME, _HARMLESS_NAME = (Pattern("|".join(map(fnmatch.translate, names))) for names in (SECRET_NAMES, NOT_SECRET))
 # The lines of an .npmrc that hold a login. Most of these files only set options and belong in the repository; ${NPM_TOKEN} is a name, not a secret.
 NPM_LOGIN = Pattern(r"(?im)^[^=\n]*(?:_auth|_authtoken|_password|\bkey)[ \t]*=[ \t]*[\"']?(?!\$\{)[^\s\"']|://[^/\s:@]*:(?!\$\{)[^/\s@]+@")
@@ -83,9 +85,10 @@ SETTINGS = Pattern(r"(?:^|/)(?:\.claude/settings(?:\.local)?\.json|\.claude\.jso
                       re.I)
 # Files that run by themselves later.
 STARTUP = Pattern(r"(?:^|/)(?:\.(?:bash|zsh|ksh)?rc|\.(?:bash_|z)?profile|\.bash_login|\.zshenv|\.zlogin"
-                     r"|\.config/fish/.*|\.ssh/(?:authorized_keys2?|rc|config)|\.config/(?:autostart|systemd)/.*"
+                     r"|\.config/fish/.*|\.ssh/(?:authorized_keys2?|rc|config(?:\.d/.*)?|[^/]*\.conf(?:ig)?)|\.config/(?:autostart|systemd)/.*"
                      r"|Library/Launch(?:Agents|Daemons)/.*|\.git/hooks/.*|\.husky/.*|sitecustomize\.py|[^/]*\.pth)$"
-                     r"|^/etc/(?:cron|profile|rc|init|systemd|ld\.so|pam|sudoers|bash|zsh|environment|hosts)", re.I)
+                     r"|^(?:/private)?(?:/etc/(?:cron|profile|rc|init|systemd|ld\.so|pam|sudoers|bash|zsh|environment|hosts|periodic|paths)"
+                     r"|/var/(?:spool/cron|at)/)", re.I)
 CRITICAL_DIRS = {"/", "/home", "/Users", "/root", "/etc", "/usr", "/var", "/bin", "/sbin", "/lib", "/lib64", "/opt",
                  "/boot", "/dev", "/proc", "/sys", "/srv", "/mnt", "/media", "/System", "/Library", "/Applications",
                  "/private", "/private/etc", "/private/var", "/Volumes", "/usr/local", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/share", "/var/lib"}

@@ -461,6 +461,7 @@ class Removing(Installing):
     def test_it_says_when_something_else_still_connects_it(self):
         self.cli("init")
         self.write(".claude/settings.json", '{"enabledPlugins": {"sentinel@sentinel": true}}', self.home)
+        self.write(".claude/plugins/installed_plugins.json", '{"version": 2, "plugins": {"sentinel@sentinel": []}}', self.home)
         self.assertIn("claude plugin uninstall sentinel@sentinel", self.person("remove")[1])
         self.assertIn("claude plugin uninstall sentinel@sentinel", self.person("remove")[1])
 
@@ -575,10 +576,12 @@ class Connected(Installing):
             self.assertEqual(self.state(user=data)[0], "missing", data)
         self.assertIn("cannot be read", self.state(user="{ not json")[1])
         state, text = self.state(project={"hooks": install.hooks('"$CLAUDE_PROJECT_DIR"/' + install.INSIDE)})
-        self.assertEqual((state, "which is not there" in text), ("connected", True), text)
+        self.assertEqual((state, "is not there: no call runs" in text), ("connected", True), text)
 
     def test_the_plugin(self):
         on, off = ({"enabledPlugins": {"sentinel@sentinel": x, "other@x": True}} for x in (True, False))
+        self.assertEqual(self.state(user=on)[0], "missing")                    # named, but not installed on this machine
+        self.write(".claude/plugins/installed_plugins.json", '{"version": 2, "plugins": {"sentinel@sentinel": []}}', self.home)
         self.assertEqual(self.state(user=on)[0], "connected")
         self.assertEqual(self.state(user=on, project=off)[0], "off")           # Claude Code leaves it out of sessions started here
         self.assertEqual(self.state(user=on, project=off, local=on)[0], "connected")

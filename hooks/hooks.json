@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:/usr/bin:$PATH\"; python3 -I \"${CLAUDE_PLUGIN_ROOT}\"/sentinel-security/scripts/sentinel.py hook || { echo 'SENTINEL gave no answer, so nothing runs. If its files or its Python are missing, a person has to bring them back, or run claude plugin disable sentinel@sentinel and start a new session.' >&2; exit 2; }",
+            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:/usr/bin:$PATH\"; command -v python3 >/dev/null && test -f \"${CLAUDE_PLUGIN_ROOT}\"/sentinel-security/scripts/sentinel.py && python3 -I \"${CLAUDE_PLUGIN_ROOT}\"/sentinel-security/scripts/sentinel.py hook || { echo 'SENTINEL gave no answer, so nothing runs. If its files or its Python are missing, a person has to install the plugin again, or run claude plugin disable sentinel@sentinel and start a new session.' >&2; exit 2; }",
             "timeout": 15,
             "onFailure": "block"
           }

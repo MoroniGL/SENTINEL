@@ -11,8 +11,8 @@ Modules
   chat      what the person asked for: to read, to use, or to leave alone
  reading a call
   shell     a shell command as the programs it would run, with the help of
-            lexer, which splits it into words, and of programs, which knows the
-            ones that start other programs
+            lexer, which splits it into words as the shells do, of programs, which
+            knows those that start others, and of sed, which reads sed's scripts
   containers  which folders of this machine a container shares, and what counts
             of a program that runs there or on another machine
   flow      code that is not shell: what a value it uses was made from

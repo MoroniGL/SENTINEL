@@ -8,7 +8,7 @@ import re
 from bisect import bisect_left
 from operator import itemgetter
 
-from . import detect
+from . import detect, places
 from .common import Pattern
 from .flow import FILLED, INSIDE, MANY, PLUS, split, within
 from .shell import HOLE
@@ -116,7 +116,13 @@ class Sending:
         if leaks or any(within(variables, parts[0][0], parts[-1][1]) for _, parts in self.calls(HANDS_OVER, text, language)):
             self.secrets_read.append(ALL_VARIABLES)
         sends += leaks + [(at, {h}) for at, h in used if within(content, at, flow.end_of(at))]
-        self.judge_hosts({h for _, h in hosts}, self.targets(flow, sends, used, {h for _, h in named} | {h for _, h in hosts if h == ""} or {None}))
+        pages = {}                                   # on a site that many people share, whose page is it?
+        for m in ADDRESS.finditer(text):
+            host = host_in(PUT_IN.sub(HOLE, m.group(0)))
+            link = detect.link_key(PUT_IN.sub(HOLE, m.group(0))) if host and not places.one_owner(host) else None
+            if link and "%e2%80%a6" not in link and not COMMENT.search(text, max(0, m.start() - 200), m.start()):
+                pages.setdefault(host, set()).add(link)
+        self.judge_hosts({h for _, h in hosts}, self.targets(flow, sends, used, {h for _, h in named} | {h for _, h in hosts if h == ""} or {None}), pages)
 
     def targets(self, flow, sends, used, named):
         """The hosts that these calls send to. One that shows no address may go to any of those that the code names."""
@@ -126,11 +132,16 @@ class Sending:
         found = [to or there.get(flow.statement(at)) or named for at, to in sends]
         return set().union(*found, named if found and len(used) > MANY else ())
 
-    def judge_hosts(self, hosts, targets):
+    def judge_hosts(self, hosts, targets, pages):
         if None in targets:
             self.unknown_destination()
         for host in sorted((hosts | targets) - {None, ""}):
-            self.host(host, "send" if host in targets else "read")
+            how = "send" if host in targets else "read"
+            for link in sorted(pages.get(host, ())) or [None]:
+                if link:
+                    self.use(link, how != "read")
+                    self.blocked(link, how)
+                self.host(host, how, "", link)
 
     def goes_to(self, flow, m, known, dials=False):
         """The hosts that the argument of this call may name, and None when that shows only when it runs. Nothing when it says neither, as
