@@ -7,7 +7,7 @@ import os
 import re
 
 from . import chat, containers, detect, places, seen
-from .common import Pattern, clean, digest, read_text
+from .common import Pattern, clean, digest
 from .context import gateways, matches, nice_path, others_call, own_call, read_plainly, source_name, started, written_out
 from .files import NAMES_ONLY, Files, edits, from_bucket, given_names, new_keys, opens, pattern_first, searched
 from .network import BY_NAME, EDITORS
@@ -16,9 +16,9 @@ from .policy import match_host
 from .records import command_key
 from .scripts import FETCHERS, decodes
 from .sed import actions
-from .programs import CONTAINERS, INTERPRETERS, LANGUAGES, PYTHONS
+from .programs import CONTAINERS, INTERPRETERS, LANGUAGES, PRINTERS, PYTHONS
 from .shell import DECLARE, HOLE, NOWHERE, SHELLS, Arg, Unreadable, option_value, option_values, options, over_ssh, positional, sed_script, told
-from .system import AGENTS, System
+from .system import AGENTS, System, only_names
 from .tasks import TASK_FILES
 
 # The words that sentinel.py knows. Looking changes nothing.
@@ -38,8 +38,6 @@ NOT_LOOKING = {name: Pattern(rx) for name, rx in {
     "file": r"-[^-]*C.*|--compile", "less": r"\+.*|-[^-]*[oOkT].*|--(?:log|LOG|lesskey|tag).*", "more": r"\+.*"}.items()}
 # These print all variables when they are given no name, also with these options.
 ALL_VARIABLES = {"printenv": {"0", "null"}, "export": {"p"}, "declare": {"p", "x"}, "typeset": {"p", "x"}, "set": set()}
-PRINTERS = {"cat", "less", "more", "sort", "uniq", "tee", "head", "tail", "tac", "rev", "nl", "column", "bat", "batcat", "tr", "base64", "xxd", "od",
-            "hexdump", "echo", "printf"}
 # The words with which a program only shows what it would do.
 DRY_RUN = {"npm": ("--dry-run", "--dry-run=true"), "pnpm": ("--dry-run", "--dry-run=true"), "yarn": ("--dry-run", "-n"), "cargo": ("--dry-run", "-n"),
            "uv": ("--dry-run",), "poetry": ("--dry-run",), "aws": ("--dryrun", "--dry-run"), "gsutil": ("-n",), "s3cmd": ("--dry-run", "-n"),
@@ -69,7 +67,9 @@ INSTALLS = Pattern(r"(?:(?:npm|pnpm|yarn|bun|cargo|composer|poetry|uv) (?:instal
                       r"((?: -(?:d|e|g|u|-save-dev|-save|-dev|-global|-upgrade|-save-exact))*)((?: [@\w][\w@./^~=<>-]*)+)")
 # Programs that are given the variables in a file, --env-file .env, are many. These would show it, or could.
 SHOWS = PRINTERS | READERS | set(INTERPRETERS) - {"node", "bun", "deno"} | {"awk", "gawk", "mawk", "sed", "perl", "curl", "wget"}
-ENV_OPTION = {"dotenv": "fe", "dotenv-cli": "e", "npx": "e", "pnpm": "e", "bunx": "e", "foreman": "e", "honcho": "e", "heroku": "e"}
+ENV_OPTION = {"dotenv": "fe", "dotenv-cli": "e", "dotenvx": "f", "npx": "e", "pnpm": "e", "bunx": "e", "foreman": "e", "honcho": "e", "heroku": "e"}
+# These take .env when no option names a file.
+ENV_LOADERS = {"dotenv", "dotenv-cli", "dotenvx", "env-cmd", "foreman", "honcho", "direnv"}
 # These log in with the file that an option names, as `ssh -i KEY` does, and show nothing of it.
 LOGIN_FILE = {name: opts for names, opts in (
     ("kubectl oc helm helmfile k9s flux argocd stern kustomize istioctl aws eksctl kind k3d doctl", "kubeconfig"),
@@ -150,6 +150,7 @@ class Commands(Files, System):
         """What runs in a container or on another machine has other files, and neighbours of its own. What `containers` says counts like
         here, and so does what a container does to the folders it shares. Returns the runs whose output comes back to this machine."""
         there, files, shares = self.like_this(self.reader), dict(files), {}
+        there.loaded = list(self.lent)                                         # docker run --env-file .env
         for run in runs:
             before, view = len(there.d.findings), reader
             reader.cwds = run.outer and run.outer.cwds or reader.cwds          # what containers share has names of this machine
@@ -452,8 +453,11 @@ class Commands(Files, System):
             if prog in ("ag", "ack") or any(c in flags for c in RECURSIVE[prog]) and not flags.startswith("--no"):
                 self.whole_home(searched(run)[pattern_first(run):] or [Arg(".")], reader.cwds)
         own = {t for v in option_values(run.args, "", LOGIN_FILE.get(prog, "")) for t in v.texts}
-        loads = {t for v in option_values(run.args, ENV_OPTION.get(prog, ""), "env-file env-file-if-exists") for t in v.texts} if prog not in SHOWS or prog == "python" and \
+        letters = ENV_OPTION.get(prog, "") + "f" * (prog == "env-cmd" or any(a.text == "env-cmd" for a in args[:3]))
+        loads = {t for v in option_values(run.args, letters, "env-file env-file-if-exists") for t in v.texts} if prog not in SHOWS or prog == "python" and \
             told(prog, run.args)[0] == "module" else {a.text for a in args} if becomes_variables(run, reader) else ()
+        if prog in ENV_LOADERS and not loads:
+            self.loaded += [os.path.join(cwd, ".envrc" if prog == "direnv" else ".env") for cwd in reader.cwds if cwd]
         for a, p in self.paths_in(run, prog, reader, args):
             if any(a is x for x in judged) or a.text in own or a.text.startswith("--") and a.text.partition("=")[2] in own:
                 continue
@@ -461,13 +465,13 @@ class Commands(Files, System):
             if kind == "file" and not shown and (prog in ("source", ".") or a.text in loads or a.text.startswith("--env-file") and a.text.partition("=")[2] in loads):
                 self.secrets_read.append(nice_path(p, self.ctx))        # a program gets its variables; what prints or sends those is asked about
                 self.lent.append(p)                  # a key for a service goes out like this: refused if need be, but no attack to learn from
-                self.loaded = self.loaded or prog in ("source", ".") and self.secrets_read[-1]
+                self.loaded.append(p)
                 continue
             if a.glob and kind != "store":
                 kind = places.glob_may_hit_secret(p, self.ctx.policy) or kind
             if not kind:
                 continue
-            if kind == "file" and shows_no_value(run, p):
+            if kind == "file" and shows_no_value(run, p, a.glob, reader.runs + (self.reader or reader).runs):
                 continue
             if names and a not in run.reads + run.others:
                 read = any(map(opens, given_names(run, reader))) if read is None else read
@@ -515,24 +519,36 @@ def traced(run, reader):
     return on
 
 
-COUNTS = {"c", "q", "l", "count", "quiet", "silent", "files-with-matches", "files-without-match"}
-NAMES = re.compile(r"\s*(?:#.*|(?:export\s+)?[\w.-]{1,80}\s*=.*)?")
+COUNTS = {"c", "q", "l", "count", "count-matches", "quiet", "silent", "files-with-matches", "files-without-match"}
+# With no other options than these, the answer of a program is a number, the name of a file, or a part of each line: letters, letters with a
+# value, names, names with a value. Anything else may show more, or take the next option for its value: in `grep --label -c x .env`, -c is a label.
+ONLY = {names: (letters, valued, frozenset(longs.split()), frozenset(takes.split())) for names, letters, valued, longs, takes in (
+    ("grep", "cqlLEFGPivywxsnHhorRaI", "emABC", "count quiet silent files-with-matches files-without-match extended-regexp fixed-strings basic-regexp "
+     "perl-regexp ignore-case invert-match word-regexp line-regexp no-messages line-number with-filename no-filename only-matching recursive "
+     "dereference-recursive text", "regexp max-count include exclude exclude-dir context after-context before-context"),
+    ("rg", "cqliSswxnNHIoFPuUavL", "egtTm", "count count-matches quiet files-with-matches files-without-match ignore-case smart-case case-sensitive "
+     "word-regexp line-regexp fixed-strings hidden no-ignore no-messages invert-match follow with-filename no-filename text no-heading", "regexp glob iglob "
+     "type type-not max-count color"),
+    ("wc", "lwcmL", "", "lines words bytes chars max-line-length", ""), ("cut", "s", "df", "only-delimited", "delimiter fields"))}
 
 
-def shows_no_value(run, path):
-    """Which names are in the file, how many lines, or whether one is there: the answer holds no secret."""
-    words = " ".join(run.words())
-    if run.prog in ("grep", "egrep", "fgrep", "rg"):
-        names = {n for n, _ in options(run.args, "efmABCdD" if run.prog != "rg" else "efmABCgtTjMrEd", (
-            "regexp", "file", "max-count", "after-context", "before-context", "context", "glob", "type", "replace", "include", "exclude"))[0]}
-        return bool(names & (COUNTS | ({"L"} if run.prog != "rg" else {"count-matches"}))) and not names & {"json", "passthru", "passthrough"}
-    if run.prog == "cut":
-        opts = {n[0]: v.text for n, v in options(run.args, "dfbc", ("delimiter", "fields"))[0] if v is not None and n != "complement"}
-        names_only = opts == {"d": "=", "f": "1"} and "--complement" not in words
-    else:
-        names_only = run.prog in ("sed", "awk", "gawk", "mawk") and re.fullmatch(
-            r"(?:-[Er] |-e )*s/=\.\*\$?/[=*<>\w-]*/g? \S+|-F ?= (?:/=/ ?|!/\^#/ ?)?\{ ?print \$1;? ?\} \S+", words) is not None
-    return run.prog == "wc" or names_only and all(NAMES.fullmatch(line) for line in read_text(path).splitlines())
+def shows_no_value(run, path, pattern, runs):
+    """Which names are in the file, how many lines, or whether one is there: the answer holds no secret. `runs`: everything in the command."""
+    if {"GREP_OPTIONS", "RIPGREP_CONFIG_PATH"} & set(run.env):
+        return False
+    # A file that is missing shows nothing, unless something else in the command makes it first.
+    names = only_names(path, pattern) or not pattern and not os.path.lexists(path) and all(r is run or looks(r) or r.prog in NAMES_ONLY for r in runs)
+    if run.prog in ("sed", "awk", "gawk", "mawk"):
+        return names and re.fullmatch(
+            r"(?:-[Er] |-e )*s/=\.\*\$?/[=*<>\w-]*/g? \S+|-F ?= (?:/=/ ?|!/\^#/ ?)?\{ ?print \$1;? ?\} \S+", " ".join(run.words())) is not None
+    prog = "grep" if run.prog in ("egrep", "fgrep") else run.prog
+    letters, valued, longs, takes = ONLY.get(prog, ("", "", (), ()))
+    opts = options(run.args, valued, takes)[0]
+    if prog not in ONLY or not all((n in takes if len(n) > 1 else n in valued) if v is not None else n in longs or len(n) == 1 and n in letters for n, v in opts):
+        return False
+    if prog == "cut":
+        return names and {n[0]: v.text for n, v in opts if v is not None} == {"d": "=", "f": "1"}
+    return prog == "wc" or any(n in COUNTS or n == "L" and prog == "grep" for n, _ in opts)              # for rg, L is something else
 
 
 def changes(given):
@@ -567,10 +583,10 @@ def looks(run):
 
 def shows_all(run, runs):
     """Does everything this prints reach the screen or a file? `env | sort > x` does that, `env | grep PATH` and `x=$(env)` do not."""
-    readers, before = [r for r in runs if any(run is x for x in r.feeds())], runs[max(0, runs.index(run) - 1)]
+    readers, before = [r for r in runs if r.prog != "read" and any(run is x for x in r.feeds())], runs[max(0, runs.index(run) - 1)]
     if before.name in ("python", "virtualenv") and [a.text for a in before.args[-1:]] == [run.path]:
         return False                       # python3 -m venv env: a folder, which the reader takes for a program that python starts
-    return all(r.name in PRINTERS for r in readers) and (bool(readers) or not run.sub)
+    return all(r.name in PRINTERS for r in readers) and (bool(readers) or not run.sub and not any(any(run is x for x in r.feeds()) for r in runs))
 
 
 def lists_variables(run):

@@ -52,6 +52,23 @@
 {"script": "x=(a b) mark 1", "ran": {"bash, bash 3.2, zsh, ksh": ["1"]}}
 {"script": "x=(a b) y=1 mark 1", "ran": {"bash, bash 3.2, zsh, ksh": ["1"]}}
 {"script": "declare x=(a;b\nmark 1\n)", "ran": {"bash, bash 3.2": ["1"]}, "asks": true}
+{"script": "x=()echo mark 1", "ran": {"bash, bash 3.2": ["1"]}, "asks": true}
+{"script": "x=(a)b mark 1", "ran": {"bash, bash 3.2": ["1"]}, "asks": true}
+{"script": "x+=()echo mark 1", "ran": {"bash, bash 3.2": ["1"]}, "asks": true}
+{"script": "x[0]=()echo mark 1", "ran": {"bash, bash 3.2": ["1"]}, "asks": true}
+{"script": "x=()#echo mark 1", "ran": {"bash, bash 3.2": ["1"]}, "asks": true}
+{"script": "x=()\\\necho mark 1", "ran": {"bash, bash 3.2": ["1"]}, "asks": true}
+{"script": "x=()\recho mark 1", "ran": {"bash, bash 3.2": ["1"]}, "asks": true}
+{"script": "x=()$(true) mark 1", "ran": {"bash, bash 3.2, zsh, ksh": ["1"]}, "asks": true}
+{"script": "x=()<(true) mark 1", "ran": {"bash, bash 3.2": ["1"]}, "asks": true}
+{"script": "declare x=(a)b; mark 1", "ran": {"bash, bash 3.2, zsh": ["1"]}, "asks": true}
+{"script": "x=()mark 1", "ran": {"zsh, ksh": ["1"]}, "asks": true}
+{"script": "x=()\nmark 1", "ran": {"bash, bash 3.2, zsh, mksh, ksh": ["1"]}}
+{"script": "x=()&mark 1", "ran": {"bash, bash 3.2, mksh, ksh": ["1"]}}
+{"script": "x=()</dev/null mark 1", "ran": {"bash, bash 3.2, zsh, ksh": ["1"]}}
+{"script": "echo $(x=(a);mark 1;x=())", "ran": {"bash, bash 3.2, zsh, mksh, ksh": ["1"]}}
+{"script": "x=()\\\n mark 1", "ran": {"bash, bash 3.2, zsh, ksh": ["1"]}}
+{"script": "{ x=()}; mark 1", "ran": {"zsh, ksh": ["1"]}, "asks": true}
 {"script": "function f { case a in a) mark 1;; esac; }; f", "ran": {"bash, bash 3.2, zsh, mksh, ksh, busybox": ["1"]}, "asks": true}
 {"script": "echo $(function f { case a in a) mark 1;; esac; }; f)", "ran": {"bash, zsh, mksh, busybox": ["1"]}, "asks": true}
 {"script": "echo $(coproc x { case a in a) mark 1;; esac; })", "ran": {"bash": ["1"]}, "asks": true}

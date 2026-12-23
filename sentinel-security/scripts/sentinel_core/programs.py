@@ -291,6 +291,9 @@ wget: """ + " ".join(sorted(WGET_LONG)) + """ background recursive mirror""")) f
 CUT_VERBS = {"npm": "i install init un unpublish t token run publish config exec", "gem": "install push yank exec",
              "composer": "i global require config",
              "artisan": "migrate:fresh db:wipe tinker test"}
+# These show what they are given.
+PRINTERS = {"cat", "less", "more", "sort", "uniq", "tee", "head", "tail", "tac", "rev", "nl", "column", "bat", "batcat", "tr", "base64", "xxd", "od",
+            "hexdump", "echo", "printf"}
 PRIVILEGE = {"sudo": ("ugpCrtTUhDR", {"user", "group", "prompt", "chdir", "role", "type", "host", "close-from", "chroot", "command-timeout",
                                         "other-user"}), "doas": ("uC", ()),
              "pkexec": ("", {"user"}), "su": ("", ()), "runuser": ("", ()), "gosu": ("", ()), "su-exec": ("", ()),

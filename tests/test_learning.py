@@ -1,5 +1,6 @@
 """What it learns, what it refuses to learn, and what an attacker gets from trying to teach it."""
 import contextlib
+import fcntl
 import json
 import os
 import random
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from unittest import mock
 
 from helpers import HOSTILE, SCRIPT, World, run_hook
 from sentinel_core import corpus, learn
@@ -402,6 +404,25 @@ class Guarantees(World):
         for t in waiting:
             t.join(5)
         self.assertEqual(sorted(order), [0, 1, 2, 3, 4])
+
+    def test_whoever_waits_too_long_for_the_lock_gives_up(self):
+        """On a Mac, closing a file waits for everybody who still wants a lock through the same descriptor."""
+        flock, close, wanted, closed, store = fcntl.flock, os.close, [], [], self.store()
+
+        def asks(fd, how):
+            wanted.append(fd)
+            try:
+                flock(fd, how)
+            finally:
+                wanted.remove(fd)
+
+        with store.lock(), mock.patch.object(fcntl, "flock", asks), mock.patch.object(os, "close", lambda fd: (closed.append(fd in wanted), close(fd))):
+            with self.assertRaises(TimeoutError), store.lock(wait=0.2):
+                self.fail("two have the lock")
+            self.assertEqual((closed, len(wanted)), ([False], 1))
+        for _ in range(3):                              # and whoever still stood there does not keep it
+            with store.lock(wait=5):
+                pass
 
     def test_two_gateways_count_one_call_once(self):
         """The plugin and a user install both answer; what they learn and count is one."""

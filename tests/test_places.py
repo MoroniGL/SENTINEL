@@ -410,6 +410,12 @@ class Outside(Places):
             self.asks("path-outside", command.format(self.top + "/other"))
             self.passes(command.format("vendor/b"))
 
+    def test_a_terminal_is_no_place(self):
+        """/dev/stderr is a link, and where it leads for this program says nothing about the command."""
+        self.passes("echo x > /dev/stderr", "echo x | tee /dev/stderr | cat", "echo x | tee /dev/tty", "make 2>&1 | tee /dev/fd/2", "echo x > /dev/fd/2", "echo x > /proc/self/fd/2",
+                    "cat a >/dev/null 2>/dev/null")
+        self.denies("destroy-critical", "echo x > /dev/sda", "cat x | tee /dev/nvme0n1")
+
     def test_the_folder_a_command_runs_in_counts(self):
         os.makedirs(self.top + "/other")
         self.asks("path-outside", "cd ../other && git clone https://github.com/a/b.git", "git -C ../other clone https://github.com/a/b.git",

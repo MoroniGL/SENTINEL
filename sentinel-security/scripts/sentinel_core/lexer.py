@@ -28,6 +28,7 @@ SIMPLE = Pattern(r"\$\{[!#]?(?:\w+|[@*?$!#-])(?:\[[\w@*]*\])?\}")               
 MODIFIED = Pattern(r"(?::(?:[aAcehlpPqQrtux&](?![\w-])|g?s(\W)(?:(?!\1)[^\s;&|])*\1(?:(?!\1)[^\s;&|])*\1?))+")          # in zsh, $x:h is the folder of $x
 FLAGGED = Pattern(r"(?:[=~^]{1,2}|\+)([A-Za-z_]\w*)")                                # and $=x is $x, cut into words
 QUALIFIER = Pattern(r"(?<=[\w*?\]}'\"./-])\([^()\s'\"]*(?:e([^\w\s|)])[^\n]*\1|e[\[{<]|(?<![\w)])\+[A-Za-z_])")          # and *(e:…:) runs something for each file
+ENDED = Pattern(r"(?:\\\n)*(?:[ \t\n;&|)]|[<>](?!\()|\Z)")                                   # what follows no longer belongs to the word
 BODY = Pattern(r"\(\)\s*(?:[({]|\[\[|(?:if|for|while|until|case|select)\b)")                # what follows the name of a function
 OLD_SUM = Pattern(r"\$\[[\w\s+*%$!=?:,.()-]*\]")                                       # $[ … ], as $(( … )) was written once
 NEXT = (";;", ";&", ";;&", ";|")            # what ends one of the parts of a case
@@ -380,6 +381,8 @@ class Lexer:
             if c == "(" and not parts and ASSIGN.fullmatch("".join(buf)):
                 flush()                      # files=(a b c)
                 parts.append(("array", self.array()))
+                if not ENDED.match(self.s, self.i):
+                    self.fail("not every shell sees where a word with a list in it ends")          # x=()echo rm: bash runs rm, zsh echo
                 break
             if c == "(" and buf == ["="] and not parts:                               # zsh: diff =(a) =(b), files with what these print
                 buf = []

@@ -10,6 +10,8 @@ import json
 import os
 import re
 import shlex
+from itertools import islice
+from types import SimpleNamespace
 
 from . import places
 from .common import Pattern, is_within
@@ -48,6 +50,15 @@ ENV_LISTED = Pattern(r"\b(?:Object\.keys|len|list|sorted|set)\(\s*(?:process\.en
 ENV_EACH = Pattern(ENVIRONMENT.pattern + r"|\b(?:os\.environ|process\.env)\[\s*[A-Za-z_]\w*\s*\]|\$ENV\{\s*\$")
 PRINTS = Pattern(r"\b(?:console|log\w*)\.\w+|(?<![\w.$])(?:pprint\.)?(?:print\w*|pprint|puts|pp|echo|say|var_dump|var_export)\b"
                     r"|\bp\b(?=\s*\(?ENV\b)|\bstdout\.(?:write|puts|print)\b", re.I)
+# One environment variable by its name…
+ONE_VARIABLE = Pattern(
+    r"""(?:\bprocess\??\.env(?:\??\.|\[\s*['"`])|\bmeta\.env\.|\bos\.environb?(?:\.get\(\s*|\[\s*)[rub]?['"]|\b[gG]etenv\(\s*["'`]"""
+    r"""|(?<![\w$])ENV(?:\.fetch\(\s*|\[\s*)['"]|\$ENV\{\s*['"]?|\$_(?:ENV|SERVER)\[\s*['"]|\bENVIRON\[\s*["']|\$ENV\.|(?<![\w.$])env\."""
+    r"""|\bDeno\.env\.get\(\s*["'`]|\bBun\.env\.)([A-Za-z_]\w{0,80})(?:["'`]\s*(?:,[^()\n]{0,60})?)?[\])}]?""")
+# …of which only a part is shown, how long it is, or whether there is one.
+TESTS_IT = Pattern(r"(?:!|\b(?:bool|len|Boolean|isset|empty|strlen|length|defined|exists|typeof|type|sha\w{0,20}|md5\w{0,20}|hash\w{0,20})\s*\(?\s*|\b(?:if|unless)[\s(]+)\Z")
+TESTED = Pattern(r"\s*\)?\s*(?:\?(?![?.])|\??\.(?:(?:length|size|starts\w+|slice|substr\w*|includes)\b|(?:empty|nil|present|blank)\?)|[=!]==?|=(?!=)"
+                    r"|(?:is|and|not|in)\b|&&|\[)")
 # --- functions that start a program. In JavaScript, `pattern.exec(text)` is a regular expression at work.
 STARTS = Pattern(r"(?<!-)\b(?:os\.system|system2?|sh|popen\w*|Popen|subprocess\.\w+|create_subprocess_\w+|run(?:-program)?|call|check_output|check_call"
                     r"|exec(?!ut(?:e|or)(?:many|script|_?sql|_?query)?\b)\w*|os\.execute|pcntl_exec|spawn\w*|shell_exec|passthru|proc_open|shell(?!-)|os:cmd|Sys\.command|callCommand|spawnCommand|execShellCmd"
@@ -109,6 +120,7 @@ WRITE_FIRST = Pattern(r"\b(?:(?:writeFile|appendFile|createWriteStream|outputFil
 WRITE_SECOND = Pattern(r"\b(?:shutil\.(?:copy\w*|move)|os\.(?:rename|replace)|(?:copyFile|rename|cp)(?:Sync)?"
                           r"|unpack_archive|urlretrieve|FileUtils\.(?:cp|mv|install)\w*)\b")
 LINKED = Pattern(r"\b(?:os\.(?:sym)?link|symlink(?:Sync)?|FileUtils\.ln\w*)\b")
+RELOCATES = Pattern(r"\b(?:shutil\.(?:move|copytree)|os\.(?:rename|replace)|(?:rename|cp)(?:Sync)?|FileUtils\.(?:mv|cp_r))\b")
 UNLINKS = Pattern(r"\.(?:unlink|rmdir)\s*\(")
 TOUCHES = Pattern(r"\.(?:write_(?:text|bytes)\s*\(|touch\s*\(|open\s*\(\s*(?:mode\s*=\s*)?['\"][rb]*[wax+])")
 AWK_PRINTS, AWK_WRITES = Pattern(r"\bprintf?\b"), Pattern(r">{1,2}\s*" + _DOUBLE, re.S)
@@ -154,6 +166,7 @@ class Inline(Sending):
         self.names_files(flow, language)
         self.makes_links(flow, language)
         self.connects(flow, language, self.all_variables(text, language))
+        self.one_variable(text, language)
         self.runs_hidden_text(flow, language, fed)
         fetches = HIDDEN.search(text)                # then what it writes comes first: to run that would run something nobody has read
         if fetches:
@@ -241,6 +254,20 @@ class Inline(Sending):
             self.ask_command("env-dump", "This code prints every environment variable, secrets included",
                              "Ask for the one variable that is needed, or list only the names.")
         return found
+
+    def one_variable(self, text, language):
+        """Variables that the code prints by their name: `echo $API_KEY` in another language."""
+        found = list(islice(ONE_VARIABLE.finditer(text), 40)) if re.search("env|ENV", text) else []
+        shows = [(begin, end) for _, parts in self.calls(PRINTS, text, language) for begin, end in (parts[0][:1] + parts[-1][1:],)] if found else []
+        for name in dict.fromkeys(m.group(1) for m in found):
+            ends = {m.start(): m.end() for m in found if m.group(1) == name}
+            uses = Flow(text).uses(SimpleNamespace(finditer=lambda _, ends=ends: [m for m in found if m.start() in ends]))
+            for at in uses:
+                end = ends.get(at) or at + len(re.match(r"\w*", text[at:at + 99]).group())
+                alone = at in ends and re.fullmatch(r"\s*(?:[\w.]+\(\s*)*", text[:at]) and language in JAVASCRIPT                 # node -p process.env.X
+                if (alone or any(begin <= at < last for begin, last in shows)) and not TESTS_IT.search(text, max(0, at - 40), at) and not TESTED.match(text, end):
+                    self.shows_variables([name], "This code")
+                    break
 
     def without_programs(self, text):
         """The same text, with spaces for what is handed to the programs that it starts."""
@@ -393,6 +420,10 @@ class Inline(Sending):
                 name = self.absolute(name)
                 self.write_path(name)
                 self.link(name, self.absolute(t, os.path.dirname(name)))
+        for _, parts in self.calls(RELOCATES, flow.text, language):
+            old, new = [list(self.texts(flow, *part)) for part in parts[:2]] if len(parts) > 1 else ((), ())
+            if old and new:
+                self.note_moves([(Arg(old), Arg(new))], [cwd or self.ctx.cwd for cwd in self.at], True)
 
     def written(self, flow, language):
         """The files that this code opens to write, or names in a call that writes, copies or moves."""

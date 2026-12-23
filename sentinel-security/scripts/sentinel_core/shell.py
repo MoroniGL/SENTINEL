@@ -21,7 +21,7 @@ from .programs import (AROUND, CMAKE, CONTAINERS, CUT_SHORT, CUT_VERBS, GROUPS, 
                        LONG_VALUES, NO_VALUE, ONE_OFF,
                        ONLY_CHECKS, OWN_OPTIONS, PRIVILEGE, PROGRAM_IMAGES, PYTHONS, RUN_FROM_ENV, RUNNERS, SCRIPT_FROM_ENV, SCRIPTS_OF, SETS_ENV,
                        SHELLS, SHELLS_OUT, SPECIAL,
-                       STARTS_IN, STARTS_IN_C, TAKE_LINES, TOOL_HOME, VERSIONED, WRAPPERS, escapes, held, holds_command, program, watched)
+                       STARTS_IN, STARTS_IN_C, TAKE_LINES, TOOL_HOME, VERSIONED, WGET_LONG, WRAPPERS, escapes, held, holds_command, program, watched)
 from .sed import actions
 
 MAX_COMMAND = 60_000
@@ -179,6 +179,10 @@ def taken_in(prog, args, stdin):
     return {name: fields[n] if n < len(fields) else "" for n, name in enumerate(names)}
 
 
+CUT_OUT = re.compile(r": ?(-?\d{1,4}|(?=:))(?:: ?(-?\d{1,4}))?")
+FEW = re.compile(r": ?(?:\d{0,4}: ?[1-8]|-[1-8](?:: ?\d{1,4})?)")            # ${KEY:0:4}, ${KEY: -4}
+
+
 def changed(text, how):
     """What ${NAME%.x}, ${NAME/a/b} or ${NAME:0:3} makes of a value; None for a form that this does not evaluate."""
     if CUT in text:                               # each element of an array, or some of them
@@ -186,10 +190,10 @@ def changed(text, how):
         return None if None in items else CUT.join(items)
     if len(text) > 1000 or len(how) > 200 or re.search(r"[$`'\"\\]", how):
         return None
-    m = re.fullmatch(r": ?(-?\d{1,4})(?:: ?(-?\d{1,4}))?", how)
-    if m:
-        rest = text[int(m.group(1)):]
-        return rest if m.group(2) is None else rest[:int(m.group(2))]
+    m = CUT_OUT.fullmatch(how)
+    if m:                                         # not every shell knows a length below 0
+        rest = text[int(m.group(1) or 0):]
+        return None if (m.group(2) or "")[:1] == "-" else rest if m.group(2) is None else rest[:int(m.group(2))]
     m = re.fullmatch(r"(%%?|##?)(.+)", how, re.S)
     if m:
         cuts = [n for n in range(len(text) + 1) if fnmatch.fnmatchcase(text[n:] if how[0] == "%" else text[:n], m.group(2))]
@@ -735,8 +739,8 @@ class Reader:
             texts = [t.rstrip("\n") for t in printed(made[0]) or [" "]]
             if not re.search(r"[\s*?\[]", "".join(texts)):          # $(echo .env) is just .env; a name in codes hides something
                 return texts, re.search(r"\\[0-7xuU]", value) is not None, False
-        moved = any(r.prog in ("ln", "gln") for r in self.runs) and any(r.prog in ("realpath",
-                                                                                   "readlink") for r in made)       # along a link of this command
+        # What this command links or moves is not on the disk yet.
+        moved = any(r.prog in ("ln", "gln", "mv", "cp", "rsync", "git") for r in self.runs) and any(r.prog in ("realpath", "readlink") for r in made)
         told_path = path_told(made) if kind == "sub" and not moved else None
         if told_path:
             return told_path, False, False
@@ -780,7 +784,9 @@ class Reader:
             how = how[1:]
         m = re.match(r":?([-=+?])", how)
         if not m:
-            after = [changed(t, how) for t in held.texts] if how else held.texts
+            # What nobody knows stays so when it is cut, but a few letters of it are not the value any more.
+            unknown = (HOLE if FEW.fullmatch(how) else "") if held.dynamic and CUT_OUT.fullmatch(how) else None
+            after = [changed(t, how) if unknown is None or t[:1] != "$" else unknown or t for t in held.texts] if how else held.texts
             return Arg([b if b is not None else a for a, b in zip(held.texts, after)], held.dynamic or None in after, held.glob)
         instead = self.arg(whole_word(how[m.end():], quoted), depth)
         if m.group(1) == "+":                     # ${NAME:+this} when it has a value
@@ -1056,8 +1062,9 @@ class Reader:
         dynamic = head.dynamic and not (len(head.texts) == 1 and TOOL_HOME.fullmatch(head.text))
         prog = head.text if dynamic else program(head.text)
         rest = whole_verb(prog, whole_options(prog, no_dashes(rest) if prog in ("pip", "go", "R", "Rscript") else rest))
+        rest, told_it = plain_options(prog, rest, self.variable)
         run = Run(prog, rest, head.text, dynamic or (head.glob and prog != "[") or len(head.texts) > 1)
-        run.sub, run.env, run.via = sub, dict(self.exported, **(env or {})), via
+        run.sub, run.env, run.via = sub, dict(self.exported, **(env or {}), **told_it), via
         self.attach(run, redirects, stdin)
         again = dict(redirects=redirects, stdin=stdin, depth=depth + 1, sub=sub, env=env, via=via)
 
@@ -1748,6 +1755,53 @@ def whole_options(prog, args):
             out[k] = Arg(texts, out[k].dynamic, out[k].glob)
         k += 1 + (long is not None and takes_next(out[k].text, short, long))
     return out
+
+
+# What `wget -e NAME=value` takes, as in a .wgetrc, where the option of that meaning has another name. Case, _ and - make no difference there.
+WGETRC = {"dirprefix": "directory-prefix", "input": "input-file", "logfile": "output-file", **{n.replace("-", ""): n for n in WGET_LONG}}
+FILLED_IN = re.compile(r"\{\{\s*(\w{1,128})((?::\w+)*)\s*\}\}")
+GIVES = re.compile(r"(%?)(\w{1,128})(?:\[[\d-]*\])?(?:([=@])(.*))?", re.S)
+
+
+def plain_options(prog, args, variable):
+    """What a program is told in a language of its own, as its other options say it, and variables of its environment. `curl --variable n=x
+    --expand-url 'https://{{n}}/'` is curl --url https://x/, and `wget -e post_data=x` is wget --post-data=x."""
+    if prog == "wget":
+        more, env = [], {}
+        for value in option_values(args, "e", "execute"):
+            name, eq, text = value.text.partition("=")
+            name, text = re.sub(r"[\s_-]", "", name).lower(), text.strip()
+            if name.endswith("proxy") and eq:
+                env[name[:-5] + "_proxy"] = Arg(text, value.dynamic)
+            elif name in WGETRC and eq:
+                more.append(Arg("--%s=%s" % (WGETRC[name], text), value.dynamic))
+            elif name == "checkcertificate" and text.lower() in ("off", "no", "0", "false"):
+                more.append(Arg("--no-check-certificate"))
+        return args + more, env
+    if prog != "curl" or not any(a.text.startswith("--expand-") for a in args):
+        return args, {}
+    known, out, k = {}, [], 0
+
+    def fill(m):
+        text, change = known.get(m.group(1), ""), m.group(2)
+        return text if text[:1] in ("$", HOLE) or change in ("", ":trim") else HOLE
+
+    while k < len(args):
+        option = re.fullmatch(r"--(expand-)?([\w.-]+)", args[k].text)
+        if not option or not option.group(1) and option.group(2) != "variable" or k + 1 == len(args):
+            out.append(args[k])
+            k += 1
+            continue
+        name, value, k = option.group(2), args[k + 1], k + 2
+        if option.group(1):
+            texts = [FILLED_IN.sub(fill, t) for t in value.texts]
+            value = Arg(texts, value.dynamic or any(HOLE in t or "$" in t for t in texts if t not in value.texts), value.glob)
+        gives = GIVES.fullmatch(value.text) if name == "variable" else None
+        if gives:                                    # %NAME is a variable of the environment, NAME@FILE what is in a file
+            known[gives.group(2)] = variable(gives.group(2)).text if gives.group(1) else gives.group(4) if gives.group(3) == "=" else HOLE
+            value = Arg("@" + gives.group(4)) if gives.group(3) == "@" else value
+        out += [Arg("--" + name), value]
+    return out, {}
 
 
 def whole_verb(prog, args):

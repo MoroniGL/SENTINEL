@@ -96,14 +96,16 @@ def blank_session():
 
 def stand_in_line(fd, wait):
     """Wait for the lock where the system serves everybody in turn. Whoever only looked in again and again could be passed by for seconds
-    on a busy machine."""
+    on a busy machine. The one who stands there has a descriptor of their own: on a Mac, closing one waits for whoever still wants a
+    lock through it, and so the time limit would be none."""
     import threading                         # it is hardly ever needed
-    ours = threading.Event()
+    ours, own = threading.Event(), os.dup(fd)
 
     def stand():
         with contextlib.suppress(OSError):
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            fcntl.flock(own, fcntl.LOCK_EX)
             ours.set()
+        os.close(own)                        # the lock lasts as long as `fd` is open; when nobody waits any more, it ends here
 
     threading.Thread(target=stand, daemon=True).start()
     if not ours.wait(wait):

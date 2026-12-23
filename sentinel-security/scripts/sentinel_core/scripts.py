@@ -8,7 +8,7 @@ import re
 
 from . import containers, detect
 from .common import Pattern, clean, is_within
-from .files import COPIES, copied
+from .files import COPIES, NO_FILE, copied
 from .outline import plain_name
 from .programs import CODE_OPTIONS, CURL_LONG, INTERPRETERS, LANGUAGES, PRELOADS, RUNS_SCRIPT, SHELLS, TOOL_HOME, WGET_LONG, escapes, held, holds_command
 from .sed import actions
@@ -405,7 +405,7 @@ class Scripts:
 
     def note_draft(self, run, prog, reader):
         """Text that this command puts in a file: cat > x <<EOF, echo … > x, printf … | tee x."""
-        targets = run.writes + (positional(run.args) if prog in ("tee", "sponge") else [])
+        targets = [t for t in run.writes + (positional(run.args) if prog in ("tee", "sponge") else []) if not NO_FILE.fullmatch(t.text)]
         if not targets or prog in FETCHERS:
             return
         texts = fed_texts(run) if prog in ("tee", "cat", "sponge") else printed(run)

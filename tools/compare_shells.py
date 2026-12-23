@@ -36,7 +36,7 @@ function_f_g_{_ if_(true)_ coproc_x_{_ select_i_in_a;_do_ eval_' eval_" (( while
 CLOSES = """) ) ) } ` )" )) }" ]] fi done esac ;;_esac ] ' " ~ ~ ~fi ~done ;_} ~} break;_done :)""".split()
 BETWEEN = """; ; & && || | ~ ~ _ _ _ \\~ \\ # _# _#_ &# ;# )# a) *) (*) (a) _a|b)_ ;; ;& ;;& ;| &! &| ! in _in_ <<EOF~ <<'EOF'~ <<\\EOF~ <<"EOF"~ <<-EOF~ <<$x~ <<${x}~ <<$(x)~
 <<`x`~ <<E"O"F~ <<$'EOF'~ <<"E_F"~ <<_EOF~ <<EOF <<EOF;_ <<< <<<a <<''~ ~EOF~ ~EOF~ ~EOF~ ~EOF ~$x~ ~${x}~ ~$(x)~ ~`x`~ ~E_F~ ~EOF_) ~~ EOF ' " \\' \\" 'a' "a" '"' "'" a
-x 1 - % #' }' '}' "}" \\} \\) ')' ")" '(' "(" {a,b} { } $ $x ${x} ${#x} ${x# ${x%' ${x/ $# $$ = += x= [ ] [[ ]] [0] : , @( echo_ cat_ true_ true time_ ~a~ * ? 1< 1_<<_2 x<<1
+x 1 - % #' }' '}' "}" \\} \\) ')' ")" '(' "(" {a,b} { } $ $x ${x} ${#x} ${x# ${x%' ${x/ $# $$ = += x= x=() x=(a) x[0]=(b) [ ] [[ ]] [0] : , @( echo_ cat_ true_ true time_ ~a~ * ? 1< 1_<<_2 x<<1
 >!_f_ noglob_ *(e:' (a|b) @(a|b) !(a) ((a|b)) >f_ 2>&1_ <&- time_-p_ exec_ command_ builtin_ a=1_ $M_Q7Q ${M}_Q8Q $\\~M_Q9Q $((1_+_ $((_1_<<_2_)) $[1<<2] alias_a='mark_Q6Q'~
 then_ else_ do_ always_{_""".split() + ["\t", "\r", "\v", "\\\r", "\r\n", "\rcase a in\n", "\n\tEOF\n", "~"]
 BEFORE = ["", "", "M=mark\n", "x=a\n", "f() { true; }\n"]

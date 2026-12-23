@@ -14,6 +14,7 @@ from .programs import WRAPPERS
 from .sed import actions
 from .shell import DECLARE, HOLE, NOWHERE, Arg, option_value, option_values, options, positional, script_options, sed_script, skip_options
 
+NO_FILE = re.compile(r"/dev/(?:null|stdout|stderr|tty|(?:fd|tcp|udp)/.*)|/proc/self/fd/\d+", re.S)
 REMOVERS = {"rm", "shred", "unlink", "srm", "rimraf", "trash", "truncate"}
 # These print or change names and flags; a path among their arguments is not read, unless what they print goes to a program that reads it.
 NAMES_ONLY = {"ls", "tree", "locate", "plocate", "mdfind", "stat", "test", "[", "file", "mkdir", "rmdir", "chmod", "chown", "touch", "echo", "printf",
@@ -129,7 +130,7 @@ class Files:
         disk = re.match(r"/dev/(?:sd|hd|nvme|vd|xvd|disk|rdisk|mmcblk)", path)
         if disk:
             self.add("deny", "destroy-critical", "Writing to %s destroys the disk" % clean(path, 40))
-        return disk or path in ("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty") or path.startswith(("/dev/fd/", "/dev/tcp/", "/dev/udp/"))
+        return disk or NO_FILE.fullmatch(path) is not None
 
     def write_inside(self, arg, reader):
         """A folder that something is unpacked, copied or made in; None: where the command runs. Only the source knows which files that touches."""
@@ -492,6 +493,10 @@ class Files:
             for cwd in reader.cwds:
                 self.moved_away(w, self.absolute(w.text, cwd or NOWHERE))
         self.note_links(run, reader)
+        names = {n for n, _ in opts}
+        if run.prog in ("mv", "ditto") or run.prog == "cp" and names & {"P", "a", "d", "r", "R", "no-dereference", "archive", "recursive"} and not names & {
+                "L", "dereference"}:
+            self.note_moves(copied(run), reader.cwds, taken_away(run, reader))
 
     p_mv = p_install = p_ln = p_ditto = p_cp
 
@@ -501,13 +506,26 @@ class Files:
         soft = bool(names & {"s", "symbolic", "symbolic-link"})
         if not (run.prog == "ln" or run.prog == "cp" and (soft or names & {"l", "link"})):
             return
-        gone = any(r.prog in ("rm", "mv", "rmdir", "unlink", "trash") for r in itertools.takewhile(lambda r: r is not run, reader.runs))
+        gone = taken_away(run, reader)
         for source, target in copied(run):
             for t, to, cwd in itertools.product(source.texts, target.texts, reader.cwds):
                 to, leads = self.absolute(to, cwd or NOWHERE), t.startswith(("/", "~")) or not soft or bool(names & {"r", "relative"})
-                inside = os.path.join(to, os.path.basename(t.rstrip("/")))
-                for link in [inside] if os.path.isdir(to) and not os.path.islink(to) and not gone else [to, inside]:
+                for link in lands(to, os.path.basename(t.rstrip("/")), gone):
                     self.link(link, self.absolute(t, cwd or NOWHERE if leads else os.path.dirname(link)))
+
+    def note_moves(self, pairs, cwds, gone=False):
+        """What these copies bring along: a link still leads to the same place under its new name, and so do those in a folder."""
+        for source, target in pairs:
+            for t, to, cwd in itertools.product(source.texts, target.texts, cwds):
+                old, to = self.absolute(t, cwd or NOWHERE), self.absolute(to, cwd or NOWHERE)
+                name = os.path.basename(old)
+                all_of_it = name == "*" or t.endswith("/.")                    # mv old/* new/
+                old = places.entry(os.path.dirname(old) if name == "*" else old)
+                old = "".join(places.before_move(old) or [old])
+                for new in map(places.entry, [to] if all_of_it else lands(to, name, gone)):
+                    places.MOVED.pop(new, None)
+                    if new != old and len(places.MOVED) < 50:
+                        places.MOVED[new] = old
 
     def link(self, name, leads_to):
         """From here on `name` leads to that other place."""
@@ -741,6 +759,18 @@ def new_keys(run):
 
 
 COPIES = {"cp", "mv", "ln", "install"}
+
+
+def lands(to, name, gone):
+    """Where something of this name comes to lie that is put to this place: in the folder there, or in the place of what is there. Both, when
+    that is not sure."""
+    inside = os.path.join(to, name)
+    return [inside] if os.path.isdir(to) and not os.path.islink(to) and not gone else [to, inside]
+
+
+def taken_away(run, reader):
+    """Does the command take anything away before it gets to this program?"""
+    return any(r.prog in ("rm", "mv", "rmdir", "unlink", "trash") for r in itertools.takewhile(lambda r: r is not run, reader.runs))
 
 
 def copied(run):

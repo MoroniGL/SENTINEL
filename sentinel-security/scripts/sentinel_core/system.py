@@ -2,13 +2,15 @@
 agents, databases, and programs that print credentials."""
 from __future__ import annotations
 
+import glob
 import os
 import re
 
 from . import places
 from .common import Pattern, clean, is_within, read_text
-from .programs import BETWEEN, LIBRARY_FROM_ENV, PRIVILEGE, RUN_FROM_ENV, SCRIPT_FROM_ENV
-from .shell import ASSIGN, DECLARE, NOWHERE, Arg, one_word, option_value, option_values, positional, told, whole_options
+from .context import nice_path
+from .programs import BETWEEN, LIBRARY_FROM_ENV, PRINTERS, PRIVILEGE, RUN_FROM_ENV, SCRIPT_FROM_ENV
+from .shell import ASSIGN, DECLARE, HOLE, NOWHERE, Arg, one_word, option_value, option_values, positional, told, whole_options
 
 # Users, kernel and mounts: these are an administrator's, also when the agent already runs as root.
 ADMIN = {"usermod", "useradd", "adduser", "userdel", "groupadd", "groupmod", "gpasswd", "chpasswd", "visudo", "vipw", "setcap", "insmod",
@@ -52,7 +54,7 @@ PRINTS_SECRETS = line_with(r"""
   | fly(?:ctl)?~auth~token | gh~auth~(?:token|status\b.*\s(?:-[a-z]*t|--show-token)\b) | git~credential(?:-\S+)?~(?:fill|get)
   | npm~token~(?:list|create) | (?:docker|podman|nerdctl)~(?:container~)?inspect\b.*\.Config\.Env | sops\s(?:.*\s)?(?:-d|--decrypt|decrypt)\b
   | ansible-vault~(?:view|decrypt) | chamber~(?:read|export) | (?:terraform|tofu)~state~pull | pulumi\s+\S.*--show-secrets
-  | stripe~config\b.*\s--list
+  | stripe~config\b.*\s--list | dotenv(?:\s+-[ef]\s+\S+)*\s+list(?!\S) | dotenvx~(?:get(?=\s*(?:-|\Z))|keypair)
 """)
 # What gives a person or a program access, opens something to everybody, or makes a key for that.
 GRANTS = line_with(r"""
@@ -84,7 +86,19 @@ LASTS = line_with(r"""
   | update-rc\.d~\S+~(?:defaults|enable)\b | chkconfig\s(?:.*\s)?(?:--add|on)\b | schtasks\s(?:.*\s)?[/-](?i:create)\b
   | brew~services~(?:start|restart|run)\b | pm2~(?:startup|save)\b | systemd-run\s.*(?:--on-|--timer)
 """)
-SECRET_VARIABLE = Pattern(r"\$[A-Za-z0-9_]*(?:SECRET|TOKEN|PASSW(?:OR)?D|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIALS?)[A-Za-z0-9_]*\b", re.I)
+SECRET_VARIABLE = Pattern(r"(?i)\w{0,80}(?:SECRET|TOKEN|PASSW(?:OR)?D|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIALS?)\w{0,80}")
+# …but not the address, the place or the name of a secret, nor how many words a model may write.
+NO_SECRET = Pattern(r"(?i)\w{1,80}_(?:URL|URI|NAME|PATH|FILE|DIR|ID|TTL|TYPE|LIMIT|COUNT|ENDPOINT|REGION|ARN|EXPIRY|EXPIRES\w{0,9}|LENGTH|VERSION)"
+                    r"|(?:\w{1,60}_)?(?:MAX|MIN|NUM|TOTAL|INPUT|OUTPUT|PROMPT|COMPLETION|CONTEXT)_(?:\w{1,30}_)?TOKENS?(?:_\w{1,30})?")
+# A line of a .env file, and a value in one that everybody may see.
+NAMED_VALUE = Pattern(r"\s*(?:#.*|(?:export\s+)?[A-Za-z_][\w.-]{0,80}\s*=.*)?")
+PLAIN_VALUE = Pattern(r"""(?i)\s*(["']?)(?:\d{1,5}|true|false|yes|no|on|off|null|none|dev(?:elopment)?|prod(?:uction)?|stag(?:e|ing)|test(?:ing)?|local|debug|info
+    |warn(?:ing)?|error|(?:https?://)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d{1,5})?/?)?\1\s*(?:\#.*)?""", re.X)
+ENV_FILE = Pattern(r"(?i)\.env(?:\..+)?|.*\.env|\.envrc")
+SHOWN = Pattern(r"\$\{?([A-Za-z_]\w{0,80}|%s)" % HOLE)                # the hole: ${!x}, a variable whose name is in another one
+OF_JQ = Pattern(r"(?<![\w.$])(?:\$ENV|env)\.([A-Za-z_]\w{0,80})(?!\s*(?:\||[=!]=))")
+# echo "${X:-none}" prints X when there is one.
+OR_ELSE = Pattern(r"\b(?:echo|printf)\s[^;&|\n]{0,300}?\$\{([A-Za-z_]\w{0,80}):?[-=]")
 GIT_STARTS = Pattern(r"(?i)(?:core\.(?:sshcommand|hookspath|pager|editor|fsmonitor|gitproxy)|sequence\.editor|credential|protocol|url\."
                         r"|http\..*(?:proxy|sslverify)|http\.(?:proxy|sslverify)|alias\.|remote\..*(?:url|uploadpack|receivepack|proxy)|filter\."
                         r"|diff\..*(?:command|textconv)|diff\.external|merge\..*driver|gpg\..*program|include(?:if)?\.|pager\.|browser\.|init\.templatedir)")
@@ -100,6 +114,30 @@ def only_shows(prog, words):
     """Does this look at the disk and leave it alone? `sgdisk -p` prints the table, `sgdisk -Z -p` wipes it first, and `blkdiscard -l 1G` is a length."""
     given = [w for w in words if w.startswith("-") or prog == "parted" and re.match(r"[a-z]", w)]
     return bool(given or prog == "wipefs") and all(DISKS[prog].fullmatch(w) for w in given)
+
+
+def only_names(path, pattern=False):
+    """Is every line of this .env file NAME=…, so that what stands before the = shows no value? Of a pattern, all files that it means."""
+    files = sorted(glob.glob(path))[:20] if pattern else [path]
+    texts = [read_text(f) for f in files if ENV_FILE.fullmatch(os.path.basename(f))]
+    return len(texts) == len(files) > 0 and all(t and all(map(NAMED_VALUE.fullmatch, t.splitlines())) for t in texts)
+
+
+def may_hold(path, name):
+    """Could this variable have a value from this .env file that nobody should see? One that cannot be read, or that does more than give
+    values, could have set anything."""
+    if not only_names(path):
+        return True
+    given = re.compile(r"\s*(?:export\s+)?%s\s*=(.*)" % (r"[\w.-]+" if name == HOLE else re.escape(name)))
+    return any(m and not PLAIN_VALUE.fullmatch(m.group(1)) for m in map(given.fullmatch, read_text(path).splitlines()))
+
+
+def on_screen(run, reader):
+    """Does a person, or the agent, see what this prints? `echo "$X" | docker login --password-stdin` and `x=$(printenv X)` hand it on."""
+    if not reader.passes_on(run):
+        return not run.writes and not run.sub
+    readers = [r for r in reader.runs if any(run is x for x in r.feeds())]
+    return not any(r.writes for r in [run] + readers) and all(r.name in PRINTERS for r in readers)
 
 
 class System:
@@ -237,13 +275,31 @@ class System:
             self.secrets_read.append("the credentials that %s prints" % prog)
             self.ask_command("secret-file", "This prints credentials (%s)" % clean(line, 60),
                              "Let the program that needs the credential read it itself.")
-        if prog in ("echo", "printf", "printenv") and not run.writes and not run.sub and not reader.passes_on(run):
-            shown = next((m.group(0)[1:] for a in run.args for m in [SECRET_VARIABLE.search(a.text if prog != "printenv" else "$" + a.text)] if m), None)
-            if shown:
-                self.ask_command("env-dump", "This prints %s, a secret by its name" % clean(shown, 60),
-                                 'To see whether it is set: [ -n "$%s" ] && echo set' % clean(shown, 60))
-            elif self.loaded and any(a.dynamic for a in run.args):
-                self.ask_command("secret-file", "This prints a variable after %s was loaded" % clean(self.loaded, 60))
+        words, fed = [a.text for a in run.args], run.stdin or ""
+        if prog == "printenv":
+            names = [w for w in words if not w.startswith("-")]
+        elif prog in ("dotenv", "dotenv-cli", "dotenvx"):                 # dotenv get NAME, dotenv -e .env -p NAME
+            said = [a.text for a in positional(run.args, "fe", ("file", "env-file"))]
+            names = said[1:2] if said[:1] == ["get"] else [v.text for v in option_values(run.args, "p", "")]
+        elif prog in ("jq", "yq", "gojq"):
+            names = [name for w in words for name in OF_JQ.findall(w)]
+        elif prog in ("echo", "printf"):
+            names = SHOWN.findall(" ".join(t for a in run.args if a.dynamic for t in a.texts)) + OR_ELSE.findall(self.command or "")
+        else:                                        # <<'EOF' keeps a $NAME as it is
+            names = SHOWN.findall(fed) if prog in PRINTERS and "$" in fed and not re.search(r"(?<!<)<<(?!<)-?\s*['\"\\]", self.command or "") else []
+        if names and on_screen(run, reader):
+            self.shows_variables(names)
+
+    def shows_variables(self, names, what="This"):
+        """Ask about the first of these variables whose value nobody should see: it is a secret by its name, or comes from a .env file."""
+        for name in dict.fromkeys(names):
+            file = next((p for p in self.loaded if may_hold(p, name)), None)
+            if SECRET_VARIABLE.fullmatch(name) and not NO_SECRET.fullmatch(name):
+                return self.ask_command("env-dump", "%s prints %s, a secret by its name" % (what, clean(name, 60)),
+                                        'To see whether it is set: [ -n "$%s" ] && echo set' % clean(name, 60))
+            if file:
+                return self.ask_command("secret-file", "%s prints a variable after %s was loaded" % (what, clean(nice_path(file, self.ctx), 60)))
+        return None
 
     # -- protections, services, tunnels, databases -------------------------------------
     def controls(self, run, prog, reader):

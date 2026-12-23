@@ -98,11 +98,29 @@ TEMP_DIRS = ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", "/var/folde
 
 
 LINKS = {}              # link -> where it leads, of those that the call being judged makes itself: they are not on the disk yet
+MOVED = {}              # new name -> the one that the disk still has, of what this call moves or copies together with the links in it
 
 
 def both_forms(path):
     """A path as written and as the file system resolves it, links included. No system opens one of more than 4,096 characters."""
-    plain = real = os.path.normpath(path)[:4096]
+    plain = os.path.normpath(path)[:4096]
+    real = followed(plain)
+    for name, rest in filter(None, map(before_move, (plain, real) if MOVED else ())):
+        there = followed(name + rest)
+        if not is_within(there, os.path.join(followed(os.path.dirname(name)), os.path.basename(name))):          # a link on the way leads elsewhere
+            return [plain, there]
+    return [plain] if real == plain else [plain, real]
+
+
+def before_move(path):
+    """What is at this path once the call being judged has moved or copied it there: (its name on the disk, the rest of the path), or None."""
+    new = max((x for x in MOVED if is_within(path, x)), key=len, default=None)
+    return None if new is None else (MOVED[new], path[len(new):])
+
+
+def followed(path):
+    """This path without the links on its way."""
+    real = path
     for _ in range(1 + 2 * len(LINKS)):           # a link may lead to another one
         before = real
         try:
@@ -114,7 +132,7 @@ def both_forms(path):
             real = os.path.normpath(LINKS[link] + (before if is_within(before, link) else real)[len(link):])
         if real == before:
             break
-    return [plain] if real == plain else [plain, real]
+    return real
 
 
 def resolved(path):
@@ -142,7 +160,7 @@ def resolved(path):
 
 
 def is_link(path):
-    return path in LINKS or os.path.islink(path)
+    return any(p in LINKS or os.path.islink(p) for p in [path] + ["".join(before_move(path) or ())])
 
 
 def entry(path):

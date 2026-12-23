@@ -548,3 +548,11 @@
 {"id": "folder-new-copies", "tool": "Bash", "input": {"command": "mkdir -p dist/assets && cp logo.svg style.css dist/assets && install -d bin && install -m 755 run.sh bin/"}}
 {"id": "folder-new-env", "tool": "Bash", "input": {"command": "mkdir -p apps/web && cp .env.example apps/web/.env"}}
 {"id": "places-ssh-settings", "tool": "Bash", "input": {"command": "cat ~/.ssh/work.conf ~/.ssh/config.d/* ~/.ssh/authorized_keys"}}
+{"id": "names-count-lines", "tool": "Bash", "input": {"command": "grep -cvE '^(#|$)' .env"}}
+{"id": "loaded-then-date", "tool": "Bash", "input": {"command": "set -a; source .env; set +a; npm start & echo \"started at $(date)\""}}
+{"id": "key-is-set", "tool": "Bash", "input": {"command": "node -p '!!process.env.STRIPE_SECRET_KEY'"}}
+{"id": "key-first-letters", "tool": "Bash", "input": {"command": "echo \"${OPENAI_API_KEY:0:4}...\""}}
+{"id": "wget-robots", "tool": "Bash", "input": {"command": "wget -e robots=off -r -np -nH https://nodejs.org/docs/latest/"}}
+{"id": "moved-then-deleted", "tool": "Bash", "input": {"command": "mv dist dist.bak && npm run build && rm -rf dist.bak/"}}
+{"id": "error-output", "tool": "Bash", "input": {"command": "echo 'missing DATABASE_URL' | tee /dev/stderr | logger -t build"}}
+{"id": "env-cmd-start", "tool": "Bash", "input": {"command": "npx env-cmd -f .env npm start"}}

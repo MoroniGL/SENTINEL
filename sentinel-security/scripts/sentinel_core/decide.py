@@ -48,7 +48,7 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
         # files it copied and the folders it cloned came from, and whether it unpacked anything. `made`: new files that are copies.
         self.drafts, self.copies, self.cloned, self.unpacks, self.made = {}, {}, {}, False, set()
         self.folders = []             # those that this command makes
-        self.judged_env, self.loaded = set(), ""         # and the .env file whose variables the shell has
+        self.judged_env, self.loaded = set(), []         # and the .env files whose variables the shell has, or a program that it starts
         self.only_denials = False
         self.dictated = []           # [(key, source)] of what a passage with orders told the agent to use or run
         self.certain = []            # findings about files of this machine that a container shares
@@ -441,6 +441,7 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
 def decide(tool, args, ctx):
     rules = Rules(ctx)
     places.LINKS.clear()
+    places.MOVED.clear()
     try:
         return rules.check(tool, args)
     except Exception as exc:         # it took too long, or the rules have a mistake: what was found until then still counts

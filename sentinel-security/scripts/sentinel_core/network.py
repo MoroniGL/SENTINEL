@@ -220,6 +220,8 @@ class Network:
                                                   "backup-dir", "suffix", "max-size", "min-size", "timeout", "bwlimit", "out-format", "chmod", "chown"))
         self.remote_hosts(words)
         self.copied_here(words, opts, reader)
+        if {n for n, _ in opts} & {"a", "l", "archive", "links"}:
+            self.note_moves([(source, words[-1]) for source in words[:-1]], reader.cwds)
 
     def p_mail(self, run, reader):
         """Mail from the command line: whoever it goes to."""
@@ -354,6 +356,8 @@ class Network:
         if verb in GIT_UNDOES:
             self.git_undoes(verb, rest, opts, where)
         self.git_writes(verb, after[1:], where)
+        if verb == "mv" and len(rest) > 1:
+            self.note_moves([(source, rest[-1]) for source in rest[:-1]], where.cwds)
         if verb in ("clone", "submodule"):
             user = repository.Repository(self.ctx.home)
             self.git_urls([Arg([user.rewritten(t, False) for t in w.texts], w.dynamic) for w in rest], "read")

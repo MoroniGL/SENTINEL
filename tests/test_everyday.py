@@ -289,8 +289,10 @@ class LoadingIsNotShowing(Calls):
         self.passes("grep --count . .env", "grep --quiet KEY .env", "rg --files-with-matches . .env", "cut -f1 -d= .env", "cut -d '=' -f 1 .env",
                     "sed 's/=.*//' .env",
                     "sed 's/=.*/=***/' .env", "awk -F= '{print $1}' .env", "cut -d= -f1 .env", "grep -c '' .env", "wc -l .env",
-                    "grep -q '^API_KEY=.' .env || echo missing",
-                    "diff <(cut -d= -f1 .env | sort) <(cut -d= -f1 .env.example | sort)")
+                    "grep -q '^API_KEY=.' .env || echo missing", "grep -cvE '^(#|$)' .env", "grep -rl API_KEY --include='*.env' .", "rg -c -g '*.env' KEY .env", "grep -A1 -c . .env",
+                    "diff <(cut -d= -f1 .env | sort) <(cut -d= -f1 .env.example | sort)", "test -f .env.local && cut -d= -f1 .env.local")
+        self.write(".env.staging", "A=1\n")
+        self.passes("cut -d= -f1 .env*", "cut -d= -f1 .env .env.staging")
 
     def test_an_answer_that_only_looks_like_it(self):
         self.write("server.key", "x\n")
@@ -298,7 +300,69 @@ class LoadingIsNotShowing(Calls):
                   "cut -d= -f1,2 .env",
                   "cut -d= -f1- .env", "cut -d= -f1 --complement .env", "awk -F= '{print $2}' .env", "sed 's/=.*//w /dev/stderr' .env",
                   "sed 's/=.*//' .env notes.txt",
-                  "cut -d= -f1 server.key", "awk -F= '{print $1}' server.key")
+                  "cut -d= -f1 server.key", "awk -F= '{print $1}' server.key", "cut -d= -f1 *.key", "cut -d= -f1 {.env,server.key}")
+
+    def test_an_option_that_takes_the_next_one_for_its_value(self):
+        self.asks("secret-file", "grep --label -c '' .env", "grep --group-separator -c '' .env", "egrep --lab -c '' .env", "rg --context-separator -c '' .env",
+                  "rg --iglob -c '' .env", "rg --field-context-separator -q '' .env", "cut -d= -f1 --comp .env", "cut -d= -f1 --co .env", "wc --files0-from=.env",
+                  "rg -c --replace x '' .env", "grep -c --color=always --include '' '' .env --colour", "grep --count --binary-files=text --debug '' .env",
+                  "GREP_OPTIONS=-h grep -c '' .env", "RIPGREP_CONFIG_PATH=rc rg -c '' .env")
+
+    def test_only_names_stand_before_the_sign(self):
+        """A key in one line ends in =, and all of it stands before that."""
+        self.write("server.key", "MIIE\n")
+        for text in ("API_KEY=abc\nMIIE\n", ""):
+            self.write(".env", text)
+            self.asks("secret-file", "cut -d= -f1 .env", "sed 's/=.*//' .env", "awk -F= '{print $1}' .env")
+        os.remove(self.project + "/.env")
+        self.asks("secret-file", "cp server.key .env; cut -d= -f1 .env", "ln -s server.key .env; sed 's/=.*//' .env", "sh -c 'cat server.key > .env'; cut -d= -f1 .env")
+        self.passes("cut -d= -f1 .env", "ls -la; [ -f .env ] && cut -d= -f1 .env")
+
+    def test_a_variable_that_was_loaded(self):
+        """Whichever way the file was loaded, and whichever program prints it. A value that everybody may see is no secret, and neither is a variable
+        that the file does not give."""
+        self.write(".env", "# loja\nDATABASE_URL=postgres://db.internal/loja\nexport PORT=3000\nNODE_ENV='development'\nAPP_URL=http://localhost:3000\n"
+                           "DEBUG=true # on\nEMPTY=\n")
+        show = 'echo "$DATABASE_URL"'
+        self.asks("secret-file", *("%s; %s" % (load, show) for load in (
+            "source .env", "set -a; . ./.env; set +a", "export $(cat .env)", "export $(grep -v '^#' .env | xargs)", "declare -x $(cat .env)")))
+        self.asks("secret-file", *("source .env; " + show for show in (
+            "printenv DATABASE_URL", "printf '%s\\n' \"$DATABASE_URL\"", "echo ${DATABASE_URL:0:12}", "echo ${DATABASE_URL:-none}", "echo $DATABASE_URL | base64",
+            "echo $DATABASE_URL | cat -A | head -c 20", "cat <<< $DATABASE_URL", "cat <<EOF\nurl: $DATABASE_URL\nEOF", "echo \"$(printenv DATABASE_URL)\"",
+            "node -p process.env.DATABASE_URL", "python3 -c 'import os; print(os.environ[\"DATABASE_URL\"])'", "awk 'BEGIN{print ENVIRON[\"DATABASE_URL\"]}'",
+            "echo \"$PORT $DATABASE_URL\"", "for v in A DATABASE_URL; do echo \"$v=${!v}\"; done")))
+        self.asks("secret-file", "docker run --env-file .env alpine printenv DATABASE_URL", "docker run --env-file .env alpine sh -c 'echo $DATABASE_URL'",
+                  "node --env-file=.env -e 'console.log(process.env.DATABASE_URL)'", "npx dotenv -e .env -- printenv DATABASE_URL", "dotenv run -- printenv DATABASE_URL",
+                  "dotenv get DATABASE_URL", "dotenv -e .env -p DATABASE_URL", "dotenv list", "dotenv -f .env list", "dotenvx get", "env-cmd -f .env printenv DATABASE_URL")
+        self.passes(*("source .env; " + show for show in (
+            "echo \"started at $(date)\"", "echo \"http://localhost:$PORT ($NODE_ENV)\"", "printenv NODE_ENV", "echo $APP_URL $DEBUG $EMPTY", "echo $HOME $OTHER",
+            "echo \"$DATABASE_URL\" | wc -c", "echo '$DATABASE_URL'", "cat <<'EOF'\n$DATABASE_URL\nEOF", "psql \"$DATABASE_URL\" -c 'select 1'",
+            ": \"${DATABASE_URL:?}\"", "[ -n \"$DATABASE_URL\" ] && echo set", "node -p '!!process.env.DATABASE_URL'", "x=$(printenv DATABASE_URL)",
+            "echo ${DATABASE_URL:+set}", "echo ${#DATABASE_URL}")))
+        self.passes("docker compose --env-file .env up -d && echo \"Started at $(date)\"", "npx env-cmd -f .env npm start", "dotenv get PORT", "dotenv set PORT 3001",
+                    "dotenv -e .env -- git list", "echo $DATABASE_URL")
+        self.write(".env", "DATABASE_URL=postgres://db.internal/loja\n. ./more.sh\n")
+        self.asks("secret-file", "source .env; echo $OTHER")           # what more.sh sets, nobody knows
+
+    def test_a_secret_by_its_name(self):
+        """In code as in a shell. How long it is, or whether there is one, shows nothing."""
+        self.asks("env-dump", "echo $API_KEY", "printenv STRIPE_SECRET_KEY", "echo ${API_KEY:-none}", "cat <<< \"$API_KEY\"", "echo $API_KEY | tee /dev/stderr | cat",
+                  "python3 -c 'import os; print(os.environ[\"API_KEY\"])'", "python3 - <<'EOF'\nimport os\nprint(f\"key: {os.environ['API_KEY']}\")\nEOF",
+                  "echo ${API_KEY:0:12}", "echo ${API_KEY:4}", "echo ${API_KEY: -20}", "echo ${API_KEY:=none}",
+                  "python3 -c 'import os\nkey = os.environ.get(\"API_KEY\")\nprint(key)'", "node -e 'console.log(process.env.API_KEY)'", "node -p process.env.API_KEY",
+                  "node -p 'process.env[\"API_KEY\"]'", "node -e 'const {env} = process; const k = process.env.API_KEY; console.error(\"k\", k)'",
+                  "deno eval 'console.log(Deno.env.get(\"API_KEY\"))'", "ruby -e 'puts ENV[\"API_KEY\"]'", "ruby -e 'puts ENV.fetch(\"API_KEY\")'",
+                  "perl -e 'print $ENV{API_KEY}'", "php -r 'echo getenv(\"API_KEY\");'", "awk 'BEGIN{print ENVIRON[\"API_KEY\"]}'", "jq -n env.API_KEY",
+                  "jq -n '$ENV.API_KEY'")
+        self.passes("echo $NEXTAUTH_SECRET_NAME $TOKEN_URL $MAX_TOKENS $OPENAI_MAX_COMPLETION_TOKENS $TOKEN_TTL", "node -p '!!process.env.API_KEY'",
+                    "node -p 'process.env.API_KEY.length'", "node -p 'process.env.API_KEY?.length'", "node -p 'process.env.API_KEY ? 1 : 0'",
+                    "node -p 'typeof process.env.API_KEY'", "node -e 'console.log(Boolean(process.env.API_KEY))'", "node -e 'if (!process.env.API_KEY) console.log(\"missing\")'",
+                    "python3 -c 'import os; print(bool(os.environ.get(\"API_KEY\")))'", "python3 -c 'import os; print(\"API_KEY\" in os.environ)'",
+                    "python3 -c 'import os; print(len(os.environ[\"API_KEY\"]))'", "python3 -c 'import os; print(os.getenv(\"API_KEY\") is not None)'",
+                    "python3 -c 'import os; key = os.environ[\"API_KEY\"]; print(\"ok\")'", "ruby -e 'puts ENV[\"API_KEY\"].nil?'", "ruby -e 'puts ENV.key?(\"API_KEY\")'",
+                    "php -r 'var_dump(isset($_ENV[\"API_KEY\"]));'", "jq -n 'env.API_KEY | length'", "jq -n 'env.API_KEY != null'", "node -p process.env.NODE_ENV",
+                    "echo $API_KEY | docker login -u x --password-stdin", "jq '.env.API_KEY' package.json", "echo \"${API_KEY:0:4}…\"", "echo ${API_KEY::7}",
+                    "echo ${API_KEY: -4}", "echo ${API_KEY:+set}")
 
     def test_loading_that_shows(self):
         """export prints what it is asked for, xargs the commands that it starts, and a shell every line with -x or -v."""

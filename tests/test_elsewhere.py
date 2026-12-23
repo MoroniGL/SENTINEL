@@ -1,4 +1,5 @@
 """What runs in a container, on another machine or in a script with arguments: what of it counts here, and the ordinary work beside it."""
+import os
 import unittest
 
 from helpers import Calls
@@ -183,6 +184,26 @@ class Folders(Calls):
         self.passes("ln -s ~ y && rm -rf y", "ln -s ../other y && cat y/README.md", "ln -s /usr/share/dict dict", "ln -s ../lib sub/lib2 && rm -rf sub/lib2/x", "ln -sf ../sub/lib build/lib; ls build/lib/",
                     "ln -s ../../other build && rm -rf build/tmp")
 
+    def test_a_link_under_another_name(self):
+        """Moved or copied, alone or in its folder, it leads where it did before."""
+        self.denies("destroy-critical", *("ln -s / x; %s; rm -rf y/" % move for move in (
+            "mv x y", "mv x z; mv z y", "cp -P x y", "cp -a x y", "cp -r x y", "rsync -a x y", "git mv x y", "mv -t y x", "python3 -c \"import os; os.rename('x', 'y')\"",
+            "node -e \"require('fs').renameSync('x', 'y')\"")))
+        self.denies("destroy-critical", "mkdir d; ln -s ~ d/x; mv d e; rm -rf e/x/", "mkdir d; ln -s ~ d/x; cp -a d/. e; rm -rf e/x/*", "mkdir d e; ln -s ~ d/x; mv d/* e; find e/x/ -delete",
+                    "mkdir d; ln -s ~ d/x; mv d /tmp/e; rm -rf /tmp/e/x/", "ln -s src a; ln -s / b; mv a c; mv b a; mv c b; rm -rf a/")
+        self.denies("secret-store", "ln -s ~/.ssh/id_rsa x; mv x y; cat y")
+        self.denies("self-tamper", "ln -s .sentinel x; mv x y; echo a > y/policy.toml")
+        self.asks("persistence", "ln -s ~/.bashrc x; mv x y; echo a >> y")
+        self.write("src/a.txt", "x")
+        os.makedirs(self.project + "/dir")
+        os.symlink("/", self.project + "/link")
+        os.symlink("/", self.project + "/dir/link")
+        self.denies("destroy-critical", "mv link y && rm -rf y/", "git mv link y; rm -rf y/*", "mv dir e; rm -rf e/link/", "cp -a dir e; rm -rf e/link/")
+        self.asks("destroy", 'mv link y; rm -rf "$(realpath y)"', 'cp -a dir e; rm -rf "$(readlink -f e/link)"')
+        self.passes("mv link y && rm -rf y", "mv dir e && rm -rf e", "mv src old && rm -rf old/", "mv src old; mv old src; rm -rf src/", "cp -r src e && rm -rf e/*", "cp -L link y; rm y",
+                    "mv dist dist.bak && npm run build && rm -rf dist.bak/", "mv src /nowhere/tmp/s && rm -rf /nowhere/tmp/s/", "mv src/a.txt src/b.txt; echo x > src/b.txt",
+                    "ln -s releases/2 next && mv -T next current && rm -rf releases/1", "rsync -a src/ out/ && rm -rf out/tmp/", "python3 -c \"import os; os.rename('src', 'old')\"; rm -rf old/")
+
     def test_what_was_unpacked_may_hold_links(self):
         self.asks("destroy", "tar xzf a.tgz && rm -rf a/cache/*", "git clone https://github.com/acme/kit && rm -rf kit/data/*")
         self.passes("tar xzf a.tgz && rm -rf build/*", "tar xzf a.tgz -C build && rm a.tgz", "git clone https://github.com/acme/kit && rm -rf kit/.git kit/docs", "tar xzf a.tgz && rm -rf a")
@@ -206,7 +227,7 @@ class Variables(Calls):
     """A file with variables may be loaded; what shows them afterwards is asked about."""
 
     def test_loading(self):
-        self.write(".env", "A=1")
+        self.write(".env", "A=1\nDATABASE_URL=postgres://db.internal/loja\nDB=loja\n")
         self.passes("set -a && . ./.env && set +a && npm test", "source .env && npx prisma migrate deploy", "docker compose --env-file .env up -d", "node --env-file=.env app.mjs",
                     "uv run --env-file .env pytest -q", "bun --env-file=.env run dev", "dotenv -f .env run -- npm start")
         self.asks("env-dump", "source .env; env", "source .env && echo $API_KEY", "docker run --env-file .env alpine env", "uv run --env-file .env env")
