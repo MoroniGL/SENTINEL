@@ -434,8 +434,12 @@ run them yourself.
 
 In your user settings or on the command line, write the project's paths in full: `./`
 means the project only in the project's own file. Start a new session afterwards. On
-Linux the sandbox needs `bubblewrap` and `socat`; on Windows, use WSL2. If a tool stops
-working with it, add the one host or folder it needs rather than turning it off.
+Linux the sandbox needs `bubblewrap` and `socat`; on Windows, use WSL2. Ubuntu 24.04 and
+later limit what `bubblewrap` may do. If every command fails there with a message about a
+namespace, follow Claude Code's
+[page on sandbox problems](https://code.claude.com/docs/en/sandbox-troubleshooting). If a
+tool stops working with the sandbox, add the one host or folder it needs rather than
+turning it off.
 
 ## The protocol, section by section
 

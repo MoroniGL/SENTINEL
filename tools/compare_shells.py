@@ -88,7 +88,7 @@ class Shells(contextlib.AbstractContextManager):
         os.mkdir(self.bin)
         with open(os.path.join(self.bin, "mark"), "w", encoding="utf-8") as fh:
             fh.write('#!/bin/sh\nprintf "%s\\0" "$1" >> "$MARKS"\n')
-        os.chmod(os.path.join(self.bin, "mark"), 0o755)
+        os.chmod(os.path.join(self.bin, "mark"), 0o700)
         for name in ("cat", "echo", "true"):
             os.symlink(shutil.which(name, path="/bin:/usr/bin"), os.path.join(self.bin, name))
 

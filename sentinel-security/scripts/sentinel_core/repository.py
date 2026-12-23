@@ -142,12 +142,10 @@ def loose_secrets(starts, top, repo, policy, forced=False, left_out=()):
         for e in entries:
             if time.monotonic() > until:
                 return
-            if e.is_symlink():                   # git keeps the link, not what is behind it
-                continue
-            if e.is_dir():
-                if e.name.lower() not in SKIP and not os.path.exists(e.path + "/.git"):
-                    queue.append(e.path)
-            elif places.kind_of(e.path, policy) and e.is_file() and not leaves_out(e.path, False, known[folder] + own) and not (
+            kind = places.what(e)                # git keeps a link, and not what is behind it
+            if kind == "folder" and e.name.lower() not in SKIP and not os.path.exists(e.path + "/.git"):
+                queue.append(e.path)
+            elif kind == "file" and places.kind_of(e.path, policy) and not leaves_out(e.path, False, known[folder] + own) and not (
                     repo and repo.has(e.path)):
                 yield e.path
 

@@ -1,9 +1,11 @@
 """Files, folders, git remotes, SENTINEL's own files and the machine: what must be stopped, and the ordinary work beside it."""
+import errno
 import hashlib
 import os
 import struct
 import time
 import unittest
+from unittest import mock
 
 from helpers import TOKEN, Calls
 from sentinel_core import places, project
@@ -123,7 +125,10 @@ class Secrets(Places):
         self.write("lib/.git", "gitdir: ../.git/modules/lib\n")           # another repository
         self.write("lib/.env", "KEY=1")
         self.passes("git add .")
-        os.close(os.open(os.fsencode(self.project) + b"/\xff.env", os.O_CREAT))                  # no UTF-8
+        try:
+            os.close(os.open(os.fsencode(self.project) + b"/\xff.env", os.O_CREAT))              # no UTF-8
+        except OSError:
+            self.write("\N{LATIN SMALL LETTER E WITH ACUTE}.env", "KEY=1")                      # a Mac has no such names
         self.asks("secret-commit", "git add .")
         self.write("dist/.env", "KEY=1")
         self.assertIn("./dist/.env", self.sh("git add .")[1])
@@ -582,6 +587,48 @@ class Modes(Places):
                     "sed -i '/foo/d' notes.txt")
         self.asks("secret-file", "sed -i '' s/A/B/ .env", "sed -i s/A/B/ .env")
         self.asks("path-outside", "sed -i '' s/a/b/ ../notes.txt", "sed -i s/a/b/ ../notes.txt")
+
+
+class OnDisk(Places):
+    def test_paths_are_resolved_like_the_system_does(self):
+        self.write("a/b/c/file", "x")
+        for name, to in (("link", "a"), ("a/up", "../a/b"), ("a/b/top", self.project), ("gone", "nowhere/x"), ("round", "a/round"), ("a/round", "../round"),
+                         ("self", "self"), ("a/b/c/hop", "../../up/c"), ("far", "/usr/lib/../bin")):
+            os.symlink(to, os.path.join(self.project, name))
+        for path in """. a a/b/c/file a/b/c/file/x link link/b/c/file link/up/c a/b/top/link/b a/b/c/hop/hop/file gone gone/y/z missing/y/z round round/x a/round/y
+self self/x far far/env link//b/./c// a/../link/b a/b/top/../app link/missing/../b ../../.. x/../../app/link""".split():
+            for full in (os.path.join(self.project, path), "/" + os.path.join(self.project, path)):
+                self.assertEqual(places.resolved(full), os.path.realpath(full), path)
+        for path in ("/", "//", "/.", "", ".", "a", "/proc/self/fd/0", "/dev/stdin", "/dev/fd/99/x", "/" + "x" * 300 + "/y"):
+            self.assertEqual(places.resolved(path), os.path.realpath(path), path)
+
+    def test_it_does_not_ask_about_what_cannot_be_there(self):
+        """On a Mac, a lookup below /home goes to another program and takes milliseconds."""
+        asked, lstat = [], os.lstat
+        with mock.patch.object(os, "lstat", lambda path, *a, **k: asked.append(path) or lstat(path, *a, **k)):
+            self.assertEqual(places.resolved("/nowhere" + "/x" * 1000), "/nowhere" + "/x" * 1000)
+        self.assertEqual(asked, ["/nowhere"])
+
+    def test_a_folder_may_list_what_nobody_can_ask_about(self):
+        """/dev/fd on a Mac lists files that are closed by the time somebody looks."""
+        class Closed:
+            def __init__(self, folder):
+                self.name, self.path = "9", folder + "/9"
+
+            def is_dir(self, **_):
+                raise OSError(errno.EBADF, "Bad file descriptor")
+
+            is_symlink = is_file = is_dir
+
+        self.repository()
+        self.write("backend/.env", "KEY=1")
+        self.write("package.json", '{"dependencies": {"left-pad": "1"}}')
+        scandir = os.scandir
+        with mock.patch.object(os, "scandir", lambda folder: list(scandir(folder)) + [Closed(folder)]):
+            self.denies("destroy-critical", "find / -name '*.log' -delete")
+            self.denies("self-tamper", "find . -name '*.toml' -delete")
+            self.asks("secret-commit", "git add .")
+            self.assertEqual(project.in_use(["package:left-pad"], self.project), {"package:left-pad"})
 
 
 class Lists(unittest.TestCase):

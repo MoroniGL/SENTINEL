@@ -3,10 +3,12 @@ receiving stolen data, a platform shared by strangers. Plain data and the few
 functions that read it."""
 from __future__ import annotations
 
+import errno
 import fnmatch
 import ipaddress
 import os
 import re
+import stat
 import time
 import unicodedata
 from functools import lru_cache
@@ -104,7 +106,7 @@ def both_forms(path):
     for _ in range(1 + 2 * len(LINKS)):           # a link may lead to another one
         before = real
         try:
-            real = os.path.realpath(before)
+            real = resolved(before)
         except (OSError, ValueError):
             break
         link = next((x for x in LINKS if is_within(before, x) or is_within(real, x)), None)
@@ -113,6 +115,30 @@ def both_forms(path):
         if real == before:
             break
     return [plain] if real == plain else [plain, real]
+
+
+def resolved(path):
+    """os.path.realpath, without asking the disk about what is below a name that is not there. On a Mac, each question about something
+    in /home goes to another program, and a few thousand of them take seconds."""
+    here, parts = "/", path.split("/")
+    if path[:1] != "/" or ".." in parts:
+        return os.path.realpath(path)
+    for k, name in enumerate(parts):
+        if name in ("", "."):
+            continue
+        there = os.path.join(here, name)
+        try:
+            link = stat.S_ISLNK(os.lstat(there).st_mode)
+        except OSError:
+            return os.path.join(here, *(n for n in parts[k:] if n not in ("", ".")))
+        if link:
+            try:
+                os.stat(there)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:                    # links in a circle: nobody can open this
+                    return os.path.realpath(path)
+        here = os.path.realpath(there) if link else there
+    return here
 
 
 def is_link(path):
@@ -221,7 +247,7 @@ def present(pattern, seconds=0.3):
             for folder in found:                       # this list grows while it is read
                 if time.monotonic() > end or len(found) > 5000:
                     break
-                found += [e.path for e in _entries(folder) if e.is_dir(follow_symlinks=False) and e.name.lower() not in SKIP]
+                found += [e.path for e in _entries(folder) if what(e) == "folder" and e.name.lower() not in SKIP]
         elif re.search(r"[*?\[]", part):
             found = [e.path for folder in found if time.monotonic() < end for e in _entries(folder)
                      if fnmatch.fnmatchcase(e.name, part) and (part.startswith(".") or not e.name.startswith("."))]
@@ -235,6 +261,14 @@ def _entries(folder):
         return list(os.scandir(folder))
     except OSError:
         return []
+
+
+def what(entry):
+    """'link', 'folder', 'file' or None: one of os.scandir's entries. Some cannot say it: they are gone by now, or stand in /dev/fd on a Mac."""
+    try:
+        return "link" if entry.is_symlink() else "folder" if entry.is_dir() else "file" if entry.is_file() else None
+    except OSError:
+        return None
 
 
 def _glob(path, pattern):

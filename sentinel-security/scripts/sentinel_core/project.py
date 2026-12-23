@@ -12,7 +12,7 @@ import time
 
 from . import detect, repository
 from .common import Pattern, read_text
-from .places import SKIP, both_forms
+from .places import SKIP, both_forms, what
 
 MANIFESTS = {"package.json", "requirements.txt", "requirements-dev.txt", "pyproject.toml", "pipfile", "setup.cfg", "setup.py", "cargo.toml", "go.mod",
              "gemfile", "composer.json", "environment.yml", "deno.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock",
@@ -40,12 +40,10 @@ def files(project, deadline):
         except OSError:
             continue
         for e in entries:
-            if e.is_symlink():
-                continue
-            if e.is_dir():
-                if e.name.lower() not in SKIP:
-                    folders.append(e.path)
-            elif e.is_file():
+            kind = what(e)
+            if kind == "folder" and e.name.lower() not in SKIP:
+                folders.append(e.path)
+            elif kind == "file":
                 seen += 1
                 yield e.path
 
