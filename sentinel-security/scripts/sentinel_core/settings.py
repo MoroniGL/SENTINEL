@@ -55,13 +55,6 @@ def files(project, config=None):
     return list(dict.fromkeys([own] + [os.path.join(project, ".claude", n) for n in ("settings.json", "settings.local.json")]))
 
 
-def user_settings(script_dir):
-    """The settings.json beside the skills folder that a gateway is installed in, or None. This is the file that connects
-    it, also when CLAUDE_CONFIG_DIR has put both somewhere else than ~/.claude."""
-    config, _, rest = os.path.realpath(script_dir).rpartition("/skills/")
-    return config + "/settings.json" if rest == "sentinel-security/scripts" else None
-
-
 def shown(path):
     home = os.path.expanduser("~")
     return clean("~" + path[len(home):] if is_within(path, home) else path, 200)

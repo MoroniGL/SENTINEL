@@ -632,10 +632,9 @@ self self/x far far/env link//b/./c// a/../link/b a/b/top/../app link/missing/..
 
 
 class Lists(unittest.TestCase):
-    def test_names_that_strangers_share(self):
-        for host in ("com.br", "co.uk", "adv.br", "x.github.io", "bucket.s3.amazonaws.com", "my-app.vercel.app", "loja.mercadoshops.com.br",
-                     "com.co"):
-            self.assertTrue(places.strangers_share(host), host)
+    def test_names_below_which_strangers_register_theirs(self):
+        for host in ("com.br", "co.uk", "adv.br", "com.co"):
+            self.assertTrue(places.public_suffix(host), host)
         for host in ("padaria.com.br", "shop.co.uk", "acme.example", "my.io", "id.me", "name.co", "web.de"):
             self.assertFalse(places.public_suffix(host), host)
 

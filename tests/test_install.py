@@ -291,8 +291,6 @@ class Where(Installing):
             self.assertEqual(self.cli("status")[0], 0)
             self.assertEqual(self.person("remove", "--user")[0], 0)
             self.assertFalse(os.path.exists(own + "/skills/sentinel-security"))
-        self.assertEqual(settings.user_settings(own + "/skills/sentinel-security/scripts"), own + "/settings.json")
-        self.assertIsNone(settings.user_settings(SKILL + "/scripts"))
 
     def test_it_says_where_it_works(self):
         out = self.cli("init")[1]

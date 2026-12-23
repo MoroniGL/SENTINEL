@@ -432,11 +432,6 @@ def public_suffix(host):
     return not name or "." not in name and len(ending) == 2 and name in SECOND_LEVEL and (ending not in FLAT or name == "com")
 
 
-def strangers_share(host):
-    """Do many unrelated people use this host, or names below it?"""
-    return under(host, WELL_KNOWN) is not None or public_suffix(host)
-
-
 # Below these, a name is one more service of the same provider, or a path says whose page it is.
 BY_PATH = set("""githubusercontent.com googleapis.com googleusercontent.com google.com amazonaws.com azure.com windows.net office.com live.com
 slack.com zoom.us medium.com oraclecloud.com aliyuncs.com myqcloud.com wasabisys.com backblazeb2.com uol.com.br digitaloceanspaces.com

@@ -94,6 +94,22 @@ def blank_session():
             "events": 0}        # journal entries written
 
 
+def stand_in_line(fd, wait):
+    """Wait for the lock where the system serves everybody in turn. Whoever only looked in again and again could be passed by for seconds
+    on a busy machine."""
+    import threading                         # it is hardly ever needed
+    ours = threading.Event()
+
+    def stand():
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            ours.set()
+
+    threading.Thread(target=stand, daemon=True).start()
+    if not ours.wait(wait):
+        raise TimeoutError("another SENTINEL process holds the lock")
+
+
 class Store:
     """The state folder for one policy. Every write happens inside `with store.lock():`."""
 
@@ -124,15 +140,10 @@ class Store:
         fd = os.open(os.path.join(self.local, ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
         try:
             if fcntl:
-                deadline = time.monotonic() + wait
-                while True:
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except OSError:
-                        if time.monotonic() > deadline:
-                            raise TimeoutError("another SENTINEL process holds the lock")
-                        time.sleep(0.01)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    stand_in_line(fd, wait)
             yield
         finally:
             os.close(fd)     # closing the descriptor releases the lock

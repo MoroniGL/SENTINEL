@@ -5,6 +5,8 @@ import os
 import random
 import subprocess
 import sys
+import threading
+import time
 
 from helpers import HOSTILE, SCRIPT, World, run_hook
 from sentinel_core import corpus, learn
@@ -378,6 +380,28 @@ class Guarantees(World):
             err = p.communicate(timeout=60)[1]
             self.assertEqual(p.returncode, 0, err.decode()[-600:])
         self.assertEqual([t["n"] for t in self.store().tally().values()], [30])
+
+    def test_everybody_who_waits_for_the_lock_gets_it(self):
+        """A machine with much to do has several hooks at once, and one that waits must not be passed by."""
+        order, store = [], self.store()
+
+        def wait(name):
+            with store.lock():
+                order.append(name)
+                time.sleep(0.02)
+
+        with store.lock():
+            waiting = []
+            for name in range(5):
+                waiting.append(threading.Thread(target=wait, args=(name,)))
+                waiting[-1].start()
+                time.sleep(0.05)
+            with self.assertRaises(TimeoutError), store.lock(wait=0.05):
+                self.fail("two have the lock")
+            self.assertEqual(order, [])
+        for t in waiting:
+            t.join(5)
+        self.assertEqual(sorted(order), [0, 1, 2, 3, 4])
 
     def test_two_gateways_count_one_call_once(self):
         """The plugin and a user install both answer; what they learn and count is one."""
