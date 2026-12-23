@@ -38,8 +38,10 @@ BETWEEN = """; ; & && || | ~ ~ _ _ _ \\~ \\ # _# _#_ &# ;# )# a) *) (*) (a) _a|b
 <<`x`~ <<E"O"F~ <<$'EOF'~ <<"E_F"~ <<_EOF~ <<EOF <<EOF;_ <<< <<<a <<''~ ~EOF~ ~EOF~ ~EOF~ ~EOF ~$x~ ~${x}~ ~$(x)~ ~`x`~ ~E_F~ ~EOF_) ~~ EOF ' " \\' \\" 'a' "a" '"' "'" a
 x 1 - % #' }' '}' "}" \\} \\) ')' ")" '(' "(" {a,b} { } $ $x ${x} ${#x} ${x# ${x%' ${x/ $# $$ = += x= x=() x=(a) x[0]=(b) [ ] [[ ]] [0] : , @( echo_ cat_ true_ true time_ ~a~ * ? 1< 1_<<_2 x<<1
 >!_f_ noglob_ *(e:' (a|b) @(a|b) !(a) ((a|b)) >f_ 2>&1_ <&- time_-p_ exec_ command_ builtin_ a=1_ $M_Q7Q ${M}_Q8Q $\\~M_Q9Q $((1_+_ $((_1_<<_2_)) $[1<<2] alias_a='mark_Q6Q'~
-then_ else_ do_ always_{_""".split() + ["\t", "\r", "\v", "\\\r", "\r\n", "\rcase a in\n", "\n\tEOF\n", "~"]
-BEFORE = ["", "", "M=mark\n", "x=a\n", "f() { true; }\n"]
+then_ else_ do_ always_{_ ma$@rk_Q31Q ma$*rk_Q32Q ma${1}rk_Q33Q ma${e}rk_Q34Q $e ${e} $@ $* "$@" "$*" $1 }_then_ }_else_ fi_else_ done_else_ }_done_
+()_{_ function_{_ }_a_ {_x=a}_ {a}<f_ {a}>&2_ 3<f_ 3<<<a_ 3<<EOF~ 4<<'EOF'~ {b}<<EOF~ for_((i=0;i<1;i++))_ a[$x]=1_ a[1]=x_ a[x]=_ ${a[1]} "${a[@]}"
+x=([1]=a_b)_ ${x[0]} ${@:2} "${@:1}"_ ${x/a/mark} ${x#a} ${x%a} ${x:0:1} set_--_ shift_ unset_x~ let_ export_ <<< <<<_a_""".split() + ["\t", "\r", "\v", "\\\r", "\r\n", "\rcase a in\n", "\n\tEOF\n", "~"]
+BEFORE = ["", "", "M=mark\n", "x=a\n", "f() { true; }\n", "set -- mark Q41Q\n", "x=(echo mark Q42Q)\n", "a=mark\n"]
 
 
 def shells():
@@ -68,7 +70,7 @@ def marks(text):
 
 def seen(text):
     """The marks that SENTINEL sees in a script. None when it says that it cannot read this, or that it does not know which program some of it runs."""
-    reader = Reader("/work/app", "/work/home")
+    reader = Reader("/work/app", "/work/home", ())
     try:
         reader.read(text)
     except Unreadable:
@@ -76,6 +78,10 @@ def seen(text):
     if any(run.dynamic for run in reader.runs):
         return None
     return {m for run in reader.runs if run.prog == "mark" for a in run.args for t in a.texts for m in marks(t)}
+
+
+# An endless loop ends by itself after five seconds of work, also when somebody stops this program before it can end the loop.
+LIMITED = ["/bin/sh", "-c", 'ulimit -t 5; exec "$@"', "sh"]
 
 
 class Shells(contextlib.AbstractContextManager):
@@ -100,7 +106,7 @@ class Shells(contextlib.AbstractContextManager):
         log, (ended, held) = os.path.join(self.folder, "marks%d" % self.turn), os.pipe()
         env = {"PATH": self.bin, "HOME": self.folder, "MARKS": log}
         try:
-            p = subprocess.Popen([*self.all[shell], text], cwd=self.folder, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            p = subprocess.Popen([*LIMITED, *self.all[shell], text], cwd=self.folder, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, pass_fds=(held,), start_new_session=True)
             os.close(held)
             if not select.select([ended], [], [], 3)[0]:

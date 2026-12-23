@@ -80,7 +80,8 @@ def blank_session():
             "sources": [],      # {"k": kind, "v": which}
             "marked": [],       # texts that try to give orders, as hashes, see seen
             "sigs": {},         # wording around the destinations that were seen
-            "wrote": {},        # path -> "agent" or "net:host"
+            "wrote": {},        # path -> "agent" or "net:host"; for a folder, all that is in it
+            "leaves": {},       # tool_use_id -> what that call will leave behind, see origins
             "asks": {},         # tool_use_id -> what a person is being asked
             "yes": [],          # questions that a person's yes settled until the session ends
             "last": {},         # the last call and how many times in a row it was made
@@ -293,7 +294,8 @@ class Store:
         body["named"] = dict(list(body["named"].items())[-4000:])
         body["asks"] = dict(list(body["asks"].items())[-50:])
         body["yes"] = body["yes"][-500:]
-        body["wrote"] = dict(list(body["wrote"].items())[-300:])
+        body["wrote"] = {path: came for net in (True, False) for path, came in [w for w in body["wrote"].items() if w[1].startswith("net:") == net][-300:]}
+        body["leaves"] = dict(list(body["leaves"].items())[-20:])
         body["fails"] = dict(list(body["fails"].items())[-100:])
         body["done"] = body["done"][-300:]
         body["ids"] = body["ids"][-60:]

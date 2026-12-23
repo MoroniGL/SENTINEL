@@ -184,6 +184,43 @@ class Folders(Calls):
         self.passes("ln -s ~ y && rm -rf y", "ln -s ../other y && cat y/README.md", "ln -s /usr/share/dict dict", "ln -s ../lib sub/lib2 && rm -rf sub/lib2/x", "ln -sf ../sub/lib build/lib; ls build/lib/",
                     "ln -s ../../other build && rm -rf build/tmp")
 
+    def test_a_name_that_may_lead_to_several_places(self):
+        """`ln -s src y` puts a link into the folder that y already leads to, and with || nobody knows which of two commands made y."""
+        self.denies("destroy-critical", "ln -s ~ y; ln -s src y; rm -rf y/", "ln -s ~ y || ln -sfn src y; rm -rf y/*", "mkdir y; ln -s ~ x; mv x y; rm -rf y/x/",
+                    "ln -s ~ y; ln -s src x; mv x y; rm -rf y/", "ln -s x/a y; ln -s ~ x; ln -s src x; rm -rf x/")
+        os.symlink("other", self.project + "/x")
+        self.denies("destroy-critical", "ln -sfn ~ other; rm -rf x/")                   # what a link on the disk leads to may become a link itself
+        self.asks("destroy", "ln -s $(cat where) y; rm -rf y/")
+        self.passes("ln -s $(cat where) y; echo a > y/b", "ln -s dist dist; rm -rf dist/", "ln -sfn releases/1 current && ln -sfn releases/2 current && rm -rf current/tmp",
+                    "mv current old && ln -s ../releases/2 current && rm -rf old/")
+
+    def test_more_links_than_anybody_follows(self):
+        """Fifty of them came first once, and what the next one led to was not looked at."""
+        self.denies("destroy-critical", "; ".join("ln -s src l%d" % i for i in range(100)) + "; ln -s ~ y; rm -rf y/")
+        self.asks("unreadable", "; ".join("ln -s src l%d" % i for i in range(600)) + "; ln -s ~ y; rm -rf y/")
+
+    def test_up_again_behind_a_link(self):
+        """For a system, y/.. is the folder above the place that y leads to. Only `cd` goes back to the one that y is in."""
+        os.makedirs(self.home + "/Documents")
+        os.symlink(self.home + "/Documents", self.project + "/y")
+        self.asks("destroy", "rm -rf y/../Pictures", "cd y && rm -rf ../Pictures", "cd -P y/.. && rm -rf Pictures", "cd -P y; cd ..; rm -rf Pictures", 'cd y; rm -rf "$(pwd -P)/../Pictures"',
+                  "ln -s ~/Documents z; rm -rf z/../Pictures", "python3 -c \"import shutil; shutil.rmtree('y/../Pictures')\"")
+        self.asks("persistence", "echo a >> y/../.bashrc")
+        self.assertDeny(self.sh("cat y/../.ssh/id_rsa"), "~/.ssh/id_rsa")
+        self.passes("cd y && cd .. && rm -rf Pictures", "rm -rf src/../Pictures", "cat y/../README.md")
+
+    def test_a_yes_is_for_the_place_and_not_for_its_name(self):
+        """The same link may lead to another place an hour later."""
+        os.makedirs(self.home + "/a")
+        os.makedirs(self.home + "/b")
+        os.symlink(self.home + "/a", self.project + "/y")
+        self.assertAsk(self.sh("echo 1 > y/f"), "~/a/f is outside")
+        self.yes("echo 1 > y/f")
+        self.assertPass(self.sh("echo 2 > y/f"))
+        os.unlink(self.project + "/y")
+        os.symlink(self.home + "/b", self.project + "/y")
+        self.assertAsk(self.sh("echo 2 > y/f"), "~/b/f is outside")
+
     def test_a_link_under_another_name(self):
         """Moved or copied, alone or in its folder, it leads where it did before."""
         self.denies("destroy-critical", *("ln -s / x; %s; rm -rf y/" % move for move in (

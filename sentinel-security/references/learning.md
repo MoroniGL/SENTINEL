@@ -112,8 +112,8 @@ There is nothing to learn, and nothing to propose, when
 1. somebody stands for it: the user named it, a person allowed it, or the policy
    does;
 2. the project used it before: its git remotes, its manifests or its files named it when
-   the hostile text came. What this session wrote or downloaded after that, and what the
-   files of a dependency name, proves nothing;
+   the hostile text came. What this session wrote after that, what it downloaded or cloned
+   at any time, and what the files of a dependency name proves nothing;
 3. many unrelated people use it, such as a package registry or a common package.
 
 What is left becomes a rule, or only a proposal, when

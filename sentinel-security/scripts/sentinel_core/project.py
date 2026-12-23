@@ -55,15 +55,15 @@ def lists(path):
 
 def in_use(keys, project, skip=(), below=False):
     """Which of these hosts, pages and packages the project's own files name: {"host:…", "link:…", "package:…"}, with the names below a host.
-    `below`: only those. `skip`: files that are no proof, because the agent or somebody outside wrote them just now. What a text names that
+    `below`: only those. `skip`: files and folders that are no proof, because the agent or somebody outside wrote them just now. What a text names that
     gives an agent orders is no proof either."""
     shapes = {"host": r"(?<![\w.-])(?:[\w-]{1,63}\.){%s}" % ("1,5" if below else "0,5") + r"%s(?![\w-]|\.\w)", "link": "%s",
               "email": r"(?<![\w.+-])%s(?![\w-]|\.\w)", "package": r"(?<![\w@/.-])%s(?![\w/-]|\.\w)"}
     left = {k: (k.partition(":")[2], re.compile(shapes[k.partition(":")[0]] % re.escape(k.partition(":")[2]))) for k in keys}
-    found, all_files = set(), any(not k.startswith("package:") for k in left)
+    found, all_files, folders = set(), any(not k.startswith("package:") for k in left), tuple(p + "/" for p in skip)
     for path in files(both_forms(project)[-1], time.monotonic() + SECONDS):
         listed = lists(path)
-        if path in skip or not left or not (all_files or listed):
+        if path in skip or path.startswith(folders) or not left or not (all_files or listed):
             continue
         text = read_text(path, 3_000_000 if listed else 400_000)
         low, here = text.lower(), set()
@@ -90,7 +90,8 @@ def packages_in(text):
 
 def packages_of(folder, skip=()):
     """What an install without a name brings: the packages that the manifests in this folder, and below it, name."""
-    return {p for path in files(both_forms(folder)[-1], time.monotonic() + SECONDS) if path not in skip and lists(path)
+    folders = tuple(p + "/" for p in skip)
+    return {p for path in files(both_forms(folder)[-1], time.monotonic() + SECONDS) if path not in skip and not path.startswith(folders) and lists(path)
             and not re.search(r"lock|\.sum$", os.path.basename(path).lower()) for p in packages_in(read_text(path))}
 
 

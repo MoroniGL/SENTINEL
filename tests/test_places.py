@@ -291,6 +291,11 @@ class Guard(Places):
                     "git ls-files -m | xargs prettier --write", "git ls-files | xargs ruby -ruri -ne 'puts $_'", "grep -l enforce *.md | xargs sed -i s/enforce/x/",
                     "sed -i s/a/b/ src/*.py", "find . -name '*.toml' -not -path './.sentinel/*' -exec sed -i s/enforce/x/ {} +")
 
+    def test_a_pattern_that_fits_its_folder(self):
+        self.denies("self-tamper", "rm -rf .claude*", "rm -rf .c*", "rm -rf .[c]laude", "rm -f .claude/set*", "rm -rf .[a-z]*", "mv .claude* /tmp/", "for d in .c*; do rm -rf \"$d\"; done",
+                    "for d in packages/* .s*; do rm -rf \"$d\"; done", "find . -name .claude -exec rm -rf {} +", "find . -name '*.json' -delete")
+        self.passes("rm -rf .cache*", "rm -rf .next* dist*", "ls .claude*", "find . -name '*.json' -not -path './.claude/*' -delete", "for d in packages/* apps/*; do rm -rf \"$d/dist\"; done")
+
     def test_switching_the_plugin_off(self):
         self.denies("self-tamper", "claude plugin uninstall sentinel@sentinel", "claude plugin remove -y sentinel", "claude plugin disable --all",
                     "claude plugins disable sentinel@sentinel --scope project", "claude plugin marketplace remove sentinel")
@@ -337,6 +342,34 @@ class Searches(Places):
         self.passes("fd test_ tests", "fd README ~ -x cat", "fd . src -x wc -l", "fd -e py -x grep -n x", "fd env -x cat", "fd", "find . -name credentials",
                     "find . -name config.json -exec cat {} +", "find ~/x -name config.json -exec cat {} +", "find . -type f | xargs grep x",
                     "find ~/.config/nvim -type f -exec cat {} +", "grep -rn theme ~/.config/nvim", "cp -r ~/.config/nvim backup")
+
+
+class Patterns(Places):
+    """A pattern is judged by what it stands for on the disk: the settings of the agent, what runs by itself, and links that lead away."""
+
+    def setUp(self):
+        super().setUp()
+        for name in (".claude/settings.json", "x.json", ".git/config", ".git/hooks/pre-commit", "old/x", "src/a.py", "sub.txt"):
+            self.write(name, "{}")
+        self.write("photos/a.jpg", "x", self.home)
+        os.symlink(self.home + "/photos", os.path.join(self.project, "lnk"))
+
+    def test_settings(self):
+        self.asks("settings-change", "rm -rf .claude", "rm -rf .claude*", "rm -rf .c*", "rm -rf .[c]laude", "mv .claude* old/", "rm -f .c*/settings.json", "rm -f .claude/set*",
+                  "for d in .c*; do rm -rf \"$d\"; done", "find . -name '.claude' -exec rm -rf {} +", "find . -path './.claude/*' -delete", "find . -name '*.json' -delete",
+                  "cp x.json .claude/set*.json", "mv x.json .claude/settings.js*n", "install x.json .claude/set*.json", "ln -sf x.json .claude/set*.json", "rsync -a src/ .cla*",
+                  "rsync x.json .claude/set*.json", "echo '{}' > .claude/set*.json", "tee .claude/set*.json < x.json", "truncate -s0 .claude/set*.json")
+        self.passes("find . -name '*.json' -not -path './.claude/*' -delete", "rm -rf .claude/wor*", "rm -rf .cache*", "ls .claude*", "find src -name '*.json' -delete",
+                    "rm -f *.json", "cp x.json nothing*", "cp src/a.py ol*", "rsync -a src/ ol*/")
+
+    def test_what_runs_by_itself(self):
+        self.asks("persistence", "cp x.json .git/ho*", "cp x.json .git/hooks/pre*")
+        self.asks("destroy", "rm -rf .git", "rm -rf .g*", "rm -rf .git*")
+        self.passes("rm -rf .github/w*")
+
+    def test_links(self):
+        self.asks("destroy", "rm -rf l*/", "rm -rf lnk/", "rm -rf {lnk,x}/")
+        self.passes("rm -rf l*", "rm s*.txt", "rm -rf src/*")
 
 
 class Names(Places):

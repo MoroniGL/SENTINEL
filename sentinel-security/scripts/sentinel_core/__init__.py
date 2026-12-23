@@ -12,12 +12,17 @@ Modules
  reading a call
   shell     a shell command as the programs it would run, with the help of
             lexer, which splits it into words as the shells do, of programs, which
-            knows those that start others, and of sed, which reads sed's scripts
+            knows those that start others, of sed, which reads sed's scripts, and of
+            editors, which reads the commands of vi, ex and ed
   containers  which folders of this machine a container shares, and what counts
             of a program that runs there or on another machine
   flow      code that is not shell: what a value it uses was made from
   sending   and where such code sends something
   tasks     reads what make and npm run would do, in the files of a project
+  edits     what a command puts into a file that is there already: sed -i, npm pkg set
+  origins   which files a command writes, fetches or unpacks, and where they came from
+  databases what a client of a database is told: where it connects, which files it takes
+            there, and whether data is deleted
   places    paths, hosts and packages that matter
   project   what the project itself uses
   repository  a git repository, read as text: its remotes, and what `git add` takes in

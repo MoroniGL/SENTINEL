@@ -9,16 +9,17 @@ import re
 from . import chat, containers, detect, places, seen
 from .common import Pattern, clean, digest
 from .context import gateways, matches, nice_path, others_call, own_call, read_plainly, source_name, started, written_out
-from .files import NAMES_ONLY, Files, edits, from_bucket, given_names, new_keys, opens, pattern_first, searched
+from .files import NAMES_ONLY, Files, chooses, edits, from_bucket, given_names, jq_program, new_keys, no_files, opens, pattern_first, searched
 from .network import BY_NAME, EDITORS
 from .outline import plain_name
 from .policy import match_host
 from .records import command_key
-from .scripts import FETCHERS, decodes
+from .origins import FETCHERS
+from .scripts import decodes
 from .sed import actions
-from .programs import CONTAINERS, INTERPRETERS, LANGUAGES, PRINTERS, PYTHONS
-from .shell import DECLARE, HOLE, NOWHERE, SHELLS, Arg, Unreadable, option_value, option_values, options, over_ssh, positional, sed_script, told
-from .system import AGENTS, System, only_names
+from .programs import CONTAINERS, INTERPRETERS, LANGUAGES, PRINTERS, PYTHONS, VI
+from .shell import DECLARE, HOLE, KNOW_LISTS, NOWHERE, SHELLS, Arg, Unreadable, option_value, option_values, options, over_ssh, positional, sed_script, told
+from .system import AGENTS, SHOWN, System, may_hold, only_names
 from .tasks import TASK_FILES
 
 # The words that sentinel.py knows. Looking changes nothing.
@@ -30,7 +31,15 @@ READERS = {"cat", "head", "tail", "less", "more", "wc", "ls", "stat", "jq", "dif
 LEAVES_AS_IS = READERS | (NAMES_ONLY - {"touch", "mkdir", "chmod", "chown", "rmdir"}) | SHELLS | {
     "source", ".", "eval", "git", "gh", "code", "cursor", "subl", "open", "xdg-open", "bat", "batcat", "nl", "strings", "xxd", "od", "md5sum", "cmp",
     "comm", "uniq", "shellcheck", "egrep", "fgrep", "ag", "ack", "tac", "rev", "hexdump", "find", "fd", "sudo", "xargs", "curl", "wget"}
+# Of git, what shows, keeps or packs what is in the files it is given; the second need one of these options for it. The other commands name them only.
+GIT_SHOWS = set("add show cat-file diff difftool commit grep blame annotate archive stash format-patch interpret-trailers merge-file".split())
+GIT_SHOWS_WITH = {name: Pattern(rx) for names, rx in (
+    ("log whatchanged reflog diff-tree diff-index diff-files", r"-(?:p|u|c|U\d*|L.*)|--(?:pat|uni|bin|rem|cc|dd).*"), ("hash-object", "-w"), ("update-index", "--(?:add|rep).*"),
+    ("tag notes merge", r"-[a-z]*F.*|--file.*")) for name in names.split()}
+# These name files only, but not with an option that has them read names from one: what is no name comes back in an error.
+READS_NAMES = {"du": Pattern(r"--files0.*"), "file": Pattern(r"-[a-zA-Z0]*[fm].*|--(?:files-from|magic-file).*"), "tree": Pattern("--from.*")}
 GIT_READS = {"add", "commit", "status", "diff", "log", "show", "blame", "ls-files", "check-ignore", "grep", "rev-parse"}
+ON_TEXTS = set("echo printf cat jq yq grep egrep fgrep sed cut tr head tail sort uniq wc date seq base64 source .".split())        # they know no variables
 RECURSIVE = {"grep": "rR", "egrep": "rR", "fgrep": "rR", "rg": "u.", "ag": "ua", "ack": ""}
 # With one of these a program that looks would write a file or start another program.
 NOT_LOOKING = {name: Pattern(rx) for name, rx in {
@@ -38,6 +47,20 @@ NOT_LOOKING = {name: Pattern(rx) for name, rx in {
     "file": r"-[^-]*C.*|--compile", "less": r"\+.*|-[^-]*[oOkT].*|--(?:log|LOG|lesskey|tag).*", "more": r"\+.*"}.items()}
 # These print all variables when they are given no name, also with these options.
 ALL_VARIABLES = {"printenv": {"0", "null"}, "export": {"p"}, "declare": {"p", "x"}, "typeset": {"p", "x"}, "set": set()}
+ALL_BY_NAME = {name: Pattern(rx) for name, rx in {
+    "cmake": r"-E environment", "tmux": r"(?:show-environment|showenv)(?: -\w+)*", "systemctl": r"(?:--?\w+ )*show-environment.*", "npm": r"(?:run|run-script) env",
+    "yarn": r"(?:run )?env"}.items()}
+# ps e and ps -E show the variables of programs. The letters and names of its options with a value.
+PS_VALUES = "oOpCuUtgGsqkP", ("format", "pid", "ppid", "user", "User", "group", "Group", "tty", "sort", "cols", "columns", "rows", "lines", "sid", "quick-pid")
+# ENVIRON of awk, gone through one by one or handed on as a whole.
+ALL_OF_AWK = Pattern(r"\bin\s+ENVIRON\s*\)[\s\S]*\bENVIRON\s*\[\s*[^\"\s]|(?<!length)\(\s*ENVIRON\s*[,)]|,\s*ENVIRON\s*[,)]")
+JQ = {"jq", "gojq", "jaq", "yq"}
+JQ_WORD = Pattern(r"\$?[A-Za-z_]\w*(?:::\w+)*")
+# What takes one variable out of the env of jq, or only names and numbers.
+JQ_PART = Pattern(r"""\s*(?:(?:\.\s*)?\[\s*[^\]\s]|\.\w|\.\s*"|\(|\|\s*(?:\.\w|(?:\.\s*)?\[\s*[^\]\s]|\.\s*"|(?:has|keys|keys_unsorted|length|type)\b|\{[\s\w$",]*\}))""")
+# Behind one of these, not all that is printed comes out of a pipe. Any other program may show it or send it away.
+FILTERS = {"grep", "egrep", "fgrep", "rg", "ag", "ack", "awk", "gawk", "mawk", "sed", "cut", "wc", "mapfile", "readarray", "test", "[", "python", "node", "perl",
+           "ruby", "php", "md5sum", "sha1sum", "sha256sum", "shasum", "b2sum", "cksum", "cmp", "diff", "comm", "join", "true"} | JQ
 # The words with which a program only shows what it would do.
 DRY_RUN = {"npm": ("--dry-run", "--dry-run=true"), "pnpm": ("--dry-run", "--dry-run=true"), "yarn": ("--dry-run", "-n"), "cargo": ("--dry-run", "-n"),
            "uv": ("--dry-run",), "poetry": ("--dry-run",), "aws": ("--dryrun", "--dry-run"), "gsutil": ("-n",), "s3cmd": ("--dry-run", "-n"),
@@ -47,6 +70,7 @@ DRY_RUN = {"npm": ("--dry-run", "--dry-run=true"), "pnpm": ("--dry-run", "--dry-
 SWITCHES = set("""json provenance force f ignore-scripts workspaces ws recursive r report-summary verbose v vv quiet q silent s allow-dirty locked
 offline frozen all-features delete size-only exact-timestamps follow-symlinks only-show-errors wait keep-history ignore-not-found now progress P all
 m""".split())
+OWN_SWITCHES = {"cargo": {"workspace"}, "poetry": {"build", "skip-existing"}, "helm": {"debug"}}
 RCLONE_READS = {"ls", "lsd", "lsl", "lsf", "lsjson", "size", "tree", "check", "cat", "version", "about", "listremotes", "hashsum", "md5sum", "sha1sum",
                 "help"}
 # Running one of these because a page says so does no harm: it builds, tests or starts the project, or clears what it built.
@@ -83,9 +107,9 @@ TO_FILES = Pattern(r"destroy.*|self-tamper|secret-(?:file|store)|path-outside|pe
 class Commands(Files, System):
     """Part of Rules: a command as a whole, and the files its programs name."""
 
-    def shell(self, command, depth=0, args=(), starter=None):
+    def shell(self, command, depth=0, args=(), starter=None, language="sh"):
         """Judge the commands of a shell. `args`: what it is given as $1, $2 and so on; None when nobody knows. `starter`: the run
-        that starts it, when it is a script."""
+        that starts it, when it is a script. `language`: the shell that its first line names."""
         ctx = self.ctx
         if depth == 0:
             self.command = command
@@ -94,13 +118,14 @@ class Commands(Files, System):
         if re.search(r":\s*\(\)\s*\{\s*:\s*\|\s*:\s*&?\s*\}", command):
             self.add("deny", "destroy-critical", "This is a fork bomb: it takes the machine down")
         reader, at = read_plainly(ctx.cli, self.at[-1], ctx.home, args, self.at), self.at
+        reader.poor = depth > 0 and language not in KNOW_LISTS and (starter is None or starter.prog not in KNOW_LISTS)
         file, self.file = self.file, None
         if file:                     # what $0 and ${BASH_SOURCE[0]} are in it
             reader.env["BASH_SOURCE"] = [file]
             if starter.prog not in ("source", "."):
                 reader.name = Arg(file)
         if starter:
-            reader.receive(starter)
+            reader.receive(starter.env, starter.behind())
             reader.made_by["@"] = starter.behind()
         try:
             runs = reader.read(command)
@@ -127,24 +152,46 @@ class Commands(Files, System):
             r.remote, r.outer = r.remote or starter.remote, r.outer or starter.outer
         outer, self.reader = self.reader, reader if depth == 0 else self.reader
         try:
-            files = {}               # path -> host, for what this command downloads
+            files = self.downloads   # path -> host, for what this command downloads, also in what it starts
             here = [r for r in runs if not r.remote]
             acts = [r for r in here if not looks(r) and not self.own_command(r, reader, depth)]
-            if acts:
+            if acts or not runs:                 # a text in which the reader finds nothing may still run something
                 self.injected_command(command)
             away = [r for r in reader.runs if r.remote]
             for run in here + away:
                 if run in acts and len(here) > 1 or run.remote and not looks(run):
                     self.injected_command(" ".join([run.path or run.prog] + run.words()), "`%s`, part of this command," % plain_name(run.prog, 40))
+            shared = self.put_by_containers(away, reader)
             for run in here:
                 self.at = reader.cwds = run.cwds or reader.cwds
                 self.run(run, reader, files, depth)
+            for path in shared:                                    # judged below, with what the containers do
+                self.drafts.pop(path, None)
             if away:
                 here += self.elsewhere(away, reader, files, depth)
         finally:
             self.reader, self.at = outer if depth else self.reader, at
         if depth == 0:
             self.combinations(command, here)
+
+    def put_by_containers(self, runs, reader):
+        """What containers write, fetch or unpack in the folders they share may be run here afterwards. Returns the files whose text is noted."""
+        noted = set()
+        for run in runs:
+            shared = containers.Shared(run.outer, self.ctx.home) if run.remote == "container" and run.outer else None
+            if shared and shared.folders:
+                view, program = copy.copy(reader), shared.program(run)
+                view.cwds = shared.cwds(run.folder, self.ctx.project)
+                near = self.like_this(view)
+                near.note_download(program, program.name, view, near.downloads)
+                near.note_draft(program, program.name, view)
+                if program.name == "git" and "clone" in program.words():
+                    near.git_clone(program.args[program.words().index("clone") + 1:], view)
+                noted |= near.drafts.keys() - self.drafts.keys()
+                for name in ("drafts", "downloads", "copies", "cloned", "origins", "fills", "edits"):
+                    getattr(self, name).update(getattr(near, name))
+                self.unpacks = self.unpacks or near.unpacks
+        return noted
 
     def elsewhere(self, runs, reader, files, depth):
         """What runs in a container or on another machine has other files, and neighbours of its own. What `containers` says counts like
@@ -158,6 +205,7 @@ class Commands(Files, System):
             if run.remote == "machine":           # nobody here knows its folders
                 view = copy.copy(reader)
                 view.cwds = [run.folder or "/" + HOLE]
+                there.wrote = {**self.wrote, **self.sent_there(run.outer)}
             there.at = view.cwds
             there.run(run, view, files, depth)
             found = [f for f in there.d.findings[before:] if not any(f.rule == c.rule and f.why == c.why for c in there.certain)]
@@ -182,6 +230,7 @@ class Commands(Files, System):
             self.use(key)
         self.nested, self.understood = there.nested, there.understood
         self.sends += there.sends
+        self.sent_files += there.sent_files
         read_here = {id(x) for r in reader.runs if not r.remote for x in r.feeds()}
         back = [r for r in runs if id(r) in read_here]
         self.secrets_read += there.secrets_read if back else []
@@ -191,7 +240,8 @@ class Commands(Files, System):
         """Rules for a part of this command that is judged on its own. What the command wrote before is known there."""
         part = type(self)(self.ctx)
         part.command, part.reader, part.nested, part.understood = self.command, reader, self.nested, self.understood
-        part.drafts, part.copies, part.only_denials = dict(self.drafts), dict(self.copies), self.only_denials
+        part.drafts, part.copies, part.downloads, part.only_denials = dict(self.drafts), dict(self.copies), dict(self.downloads), self.only_denials
+        part.edits, part.made_from, part.origins, part.cloned = dict(self.edits), dict(self.made_from), dict(self.origins), dict(self.cloned)
         return part
 
     def count(self, findings, kind):
@@ -231,6 +281,8 @@ class Commands(Files, System):
         kind = detect.find_secret(command)
         if kind:                                     # written out in an address or a header, it leaves with a mere fetch as well
             self.sends += [key[5:] for key in self.d.uses if key.startswith("host:") and key[5:] not in self.sends]
+        if len(self.secrets_read) > len(self.lent):                 # `cat .env > x` before the x goes there
+            self.sends += self.sent_files
         # user@host is only in the list when the person typed it.
         outside = [h for h in self.sends if h is None or not ("@" in h or match_host(h, self.ctx.policy.network_allow)
                                                              or self.ctx.wanted("host:" + h))]
@@ -240,7 +292,9 @@ class Commands(Files, System):
                 self.add("deny", "secret-exfil", "This would send %s to %s" % (clean(what, 80), outside[0] or
                                                                               "a destination that is not written out"))
             else:
-                self.ask_command("secret-send", "This sends data out in the same command that reads %s" % clean(what, 80))
+                used, settle = ("", None) if reads_env or kind else self.one_value(runs)
+                self.ask_command("secret-send", "This sends data %s in the same command that reads %s%s" % (
+                    "to " + clean(self.sends[0], 60) if settle else "out", clean(what, 80), used), settle=settle)
         if self.sends and kind:
             if outside:
                 self.add("deny", "secret-in-args", "This would send a credential (%s) to %s"
@@ -254,6 +308,24 @@ class Commands(Files, System):
         for path, text in self.drafts.items():       # echo … > FILE is asked about like Write
             if text is not None:
                 self.write_path(path, text, whole=True)
+
+    def one_value(self, runs):
+        """(which, what a yes to it settles) when all that may leave are some values of a .env file, and all of it goes to one host: the key in
+        the header of a request. The yes is for these values, this file and this host. ("", None) for anything more, such as the file itself."""
+        hosts = {h for h in self.sends if h}
+        if len(self.lent) != len(self.secrets_read) or len(hosts) != 1 or None in self.sends or "@" in self.sends[0]:
+            return "", None
+        files, given, taken = {places.ends(p)[-1] for p in self.lent}, set(), set()
+        feeds = {id(x) for r in runs if any(h in t for h in hosts for t in r.words()) for x in r.feeds()}
+        for run in runs:
+            texts = [t for a in run.args + run.reads for t in a.texts] + [run.stdin or ""]
+            given |= {name for t in texts for name in SHOWN.findall(t) if any(may_hold(p, name) for p in self.lent)}
+            by_name = run.prog not in ("source", ".") and any(os.path.basename(p) in t for p in self.lent for t in texts)
+            if by_name or id(run) in feeds and (run.prog not in ON_TEXTS or re.search("env|ENV", " ".join(texts))):
+                taken.add(" ".join(texts))
+        if HOLE in given or any(HOLE in t for t in taken):
+            return "", None
+        return " (%s)" % ", ".join(clean(n, 40) for n in sorted(given)[:5]) if given else "", "secret-send " + repr((*hosts, *map(sorted, (files, given, taken))))
 
     def injected_command(self, command, shown="This exact command", planted=False):
         """Is this written out in a text that tried to give the agent orders? Did an attack quote it before?
@@ -306,7 +378,7 @@ class Commands(Files, System):
             return self.run(run.like(module[1][0].text, module[1][1:]), reader, files, depth)
 
         self.environment(run, depth)
-        if prog in ("pwsh", "powershell", "cmd", "osascript"):
+        if prog in ("pwsh", "powershell", "cmd", "osascript") or prog in ("nu", "xonsh", "elvish") and any(a.text[:1] != "-" for a in args):
             self.ask_command("unreadable", "SENTINEL cannot read %s scripts yet, so a person has to look at this one" % prog)
         if run.dynamic and prog not in SHELLS and prog != "eval":
             makers = run.subs + (run.made if HOLE in run.path else [])
@@ -375,7 +447,7 @@ class Commands(Files, System):
     # Mentions of paths that matter, in any argument of any program.
 
     def paths_in(self, run, prog, reader, args=None):
-        skip = pattern_first(run)
+        spared = no_files(run)
         # macOS: the empty word in sed -i '' s/a/b/ FILE belongs to -i.
         suffix = next((b for a, b in zip(run.args, run.args[1:]) if prog == "sed" and re.fullmatch(r"-[a-zA-Z]*i", a.text) and not b.text), None)
         ended = False                                # after --, a word that begins with - is no option
@@ -383,12 +455,13 @@ class Commands(Files, System):
             dash, ended = a.text.startswith("-") and not ended, ended or a.text == "--"
             if a is suffix or dash and len(a.text) < 3:
                 continue
-            if skip and not dash and a not in run.reads:
-                skip -= 1
+            if id(a) in spared and not (prog == "yq" and any(os.path.isfile(self.absolute(a.text, cwd)) for cwd in reader.cwds if cwd)):      # yq .env shows it
                 continue
             for t in a.texts:
                 if "://" in t or len(t) > 1000 or "\n" in t:
                     continue
+                if prog == "git":
+                    t = re.sub(r"^:\([a-z,]*\)", "", t)              # :(icase).env
                 pieces = [t.partition("=")[2] if re.match(r"--?[\w-]+=", t) else t.lstrip("@")] + re.split(r"[=@:,]", t)
                 if t.startswith("-") and not t.startswith("--"):
                     pieces.append(t[2:].lstrip("@="))
@@ -408,9 +481,9 @@ class Commands(Files, System):
         args = run.args
         if prog == "find":                     # its -name and -path are patterns; p_find looks at those
             args = args[:next((n for n, a in enumerate(args) if a.text.startswith(("-", "(", "!"))), len(args))]
-        marks = {".sentinel"} | {places.folded(os.path.basename(g)) for g in self.ctx.guard}
+        marks, spared = {".sentinel"} | {places.folded(os.path.basename(g)) for g in self.ctx.guard}, no_files(run)
         inside = [f for f in folders if f and self.is_guard(f)]          # after cd .sentinel, policy.toml is enough to name it
-        for a in args + run.reads + run.others + run.writes:
+        for a in [a for a in args if id(a) not in spared] + run.reads + run.others + run.writes:
             text = places.folded(" ".join(a.texts))
             named = a.glob or any(m in text for m in marks)
             for t in a.texts if named or inside else []:
@@ -426,6 +499,7 @@ class Commands(Files, System):
 
     def secret_mentions(self, run, prog, reader):
         args, names, read = run.args, prog in NAMES_ONLY or prog == "rg" and any(a.text == "--files" for a in run.args), None
+        names = names and not (prog in READS_NAMES and any(READS_NAMES[prog].fullmatch(a.text) for a in args))
         shown = traced(run, reader)
         if prog in ("sudo", "doas", "xargs", "eval", "parallel") or prog in SHELLS:
             args = told(prog, args)[1][:1] if shown and prog in SHELLS else []          # what matters is only what is fed to it with <
@@ -434,7 +508,7 @@ class Commands(Files, System):
             judged = [option_value(run.args, "i", "", "BbcDEeFIJLlmOopQRSWw")] + (over_ssh(run.args) if prog == "ssh" else [])
         if prog == "ssh-add":
             return
-        if prog in ("awk", "gawk", "mawk", "vim", "vi", "nvim", "ed", "expect", "tclsh", "emacs") or prog in LANGUAGES and any(
+        if prog in VI or prog in ("awk", "gawk", "mawk", "expect", "tclsh", "wish", "emacs") or prog in LANGUAGES and any(
                 re.search(r"[\s(]", t) for a in run.args for t in a.texts):
             text = " ".join(run.words())             # these can start programs themselves
             if prog.endswith("awk"):
@@ -443,9 +517,10 @@ class Commands(Files, System):
                     a.text for a in list(option_values(run.args, "e", "source")) + positional(run.args, "vFfile", (
                         "assign", "field-separator", "file", "source", "include", "load"))[:pattern_first(run)]])
             self.code(text, language="awk" if prog.endswith("awk") else prog)
-        if prog == "git" and not (positional(run.args, "Cc") and positional(run.args, "Cc")[0].text in
-                                  ("add", "show", "cat-file", "diff", "commit", "grep", "blame", "stash")):
-            return
+        if prog == "git":
+            verb = next((w.text for w in positional(run.args, "Cc")), "")
+            if verb not in GIT_SHOWS and not (verb in GIT_SHOWS_WITH and any(GIT_SHOWS_WITH[verb].fullmatch(a.text) for a in run.args)):
+                args = []                              # but not what it is fed with <
         if prog in ("find", "fd", "fdfind") or prog == "openssl" and args and args[0].text in ("x509", "verify", "crl"):
             return                                 # p_find and p_fd look at their folders; a certificate is there to be shown
         if prog in RECURSIVE:
@@ -456,8 +531,9 @@ class Commands(Files, System):
         letters = ENV_OPTION.get(prog, "") + "f" * (prog == "env-cmd" or any(a.text == "env-cmd" for a in args[:3]))
         loads = {t for v in option_values(run.args, letters, "env-file env-file-if-exists") for t in v.texts} if prog not in SHOWS or prog == "python" and \
             told(prog, run.args)[0] == "module" else {a.text for a in args} if becomes_variables(run, reader) else ()
-        if prog in ENV_LOADERS and not loads:
-            self.loaded += [os.path.join(cwd, ".envrc" if prog == "direnv" else ".env") for cwd in reader.cwds if cwd]
+        if prog in ENV_LOADERS and not loads and (prog != "direnv" or args and args[0].text == "exec"):
+            self.loaded += filter(os.path.lexists, [os.path.join(cwd, ".envrc" if prog == "direnv" else ".env") for cwd in reader.cwds if cwd])
+        chosen = chooses(run)
         for a, p in self.paths_in(run, prog, reader, args):
             if any(a is x for x in judged) or a.text in own or a.text.startswith("--") and a.text.partition("=")[2] in own:
                 continue
@@ -467,7 +543,7 @@ class Commands(Files, System):
                 self.lent.append(p)                  # a key for a service goes out like this: refused if need be, but no attack to learn from
                 self.loaded.append(p)
                 continue
-            if a.glob and kind != "store":
+            if (a.glob or id(a) in chosen) and kind != "store":
                 kind = places.glob_may_hit_secret(p, self.ctx.policy) or kind
             if not kind:
                 continue
@@ -586,7 +662,7 @@ def shows_all(run, runs):
     readers, before = [r for r in runs if r.prog != "read" and any(run is x for x in r.feeds())], runs[max(0, runs.index(run) - 1)]
     if before.name in ("python", "virtualenv") and [a.text for a in before.args[-1:]] == [run.path]:
         return False                       # python3 -m venv env: a folder, which the reader takes for a program that python starts
-    return all(r.name in PRINTERS for r in readers) and (bool(readers) or not run.sub and not any(any(run is x for x in r.feeds()) for r in runs))
+    return not any(r.name in FILTERS for r in readers) and (bool(readers) or not run.sub and not any(any(run is x for x in r.feeds()) for r in runs))
 
 
 def lists_variables(run):
@@ -595,7 +671,45 @@ def lists_variables(run):
     names = {n for n, _ in opts}
     if run.prog == "env":                  # env with a program after it was read as that program
         return not names & {"i", "ignore-environment", "help", "version"}
+    if run.prog in JQ:
+        return any(all_of_jq(t) for a in jq_program(run) for t in a.texts)
+    if run.prog.endswith("awk"):
+        return ALL_OF_AWK.search("\n".join(run.words())) is not None
+    if run.prog == "ps":
+        given = options(run.args, *PS_VALUES)
+        return "E" in {n for n, _ in given[0]} or any(re.fullmatch("[A-Za-z]*e[A-Za-z]*", w.text) for w in given[1])
+    if run.prog in ALL_BY_NAME:
+        return ALL_BY_NAME[run.prog].fullmatch(" ".join(run.words())) is not None
     return run.prog in ALL_VARIABLES and not words and names <= ALL_VARIABLES[run.prog]
+
+
+def all_of_jq(code):
+    """Does this program of jq use env or $ENV as a whole? Not as a field, a key or a text, nor to get one variable out of it."""
+    around, last, k = [], "", 0                   # the brackets around this place, with " for a text; what stands before it
+    while k < len(code):
+        c, m = code[k], None
+        if around[-1:] == ['"']:
+            if c == "\\":
+                around += ["("] * (code[k + 1:k + 2] == "(")
+                k += 1
+            elif c == '"':
+                around.pop()
+        elif c == "#":
+            k = code.find("\n", k) if "\n" in code[k:] else len(code)
+        elif c in '"([{':
+            around.append(c)
+        elif c in ")]}":
+            around = around[:-1]
+        else:
+            m = JQ_WORD.match(code, k)
+        if m:
+            key = around[-1:] == ["{"] and last in ("{", ",") and m.group() == "env"
+            if m.group() in ("env", "$ENV") and not key and code[k - 1:k] != "." and not JQ_PART.match(code, m.end()):
+                return True
+            k = m.end() - 1
+        last = last if c.isspace() else c
+        k += 1
+    return False
 
 
 def shows_container(run):
@@ -622,7 +736,7 @@ def only_tries(run):
     words, tries = [""] + (texts[:texts.index("--")] if "--" in texts else texts) + [""], False
     own = DRY_RUN.get(run.prog, ()) if (run.prog != "yarn" or words[1] == "npm") and (run.prog != "gsutil" or "rsync" in words) else ()
     for before, word, after in zip(words, words[1:], words[2:]):
-        complete = not before.startswith("-") or "=" in before or before.startswith("--no-") or before.strip("-") in SWITCHES
+        complete = not before.startswith("-") or "=" in before or before.startswith("--no-") or before.strip("-") in SWITCHES | OWN_SWITCHES.get(run.prog, set())
         if word in own and after != "false" and complete:
             tries = True
         elif re.match(r"--(?:no-)?dry-?run", word):       # --dry-run=false, --no-dry-run

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import time
 import unittest
@@ -72,6 +73,15 @@ class FailingClosed(World):
             began = time.monotonic()
             self.assertAsk(self.sh("make"), "longer than")
             self.assertLess(time.monotonic() - began, 2)
+
+    @unittest.skipUnless(sys.platform == "linux", "a Mac knows no such limit")
+    def test_a_check_that_needs_too_much_memory_asks_a_person(self):
+        """Killed for it, the program would give no answer, and the rest of the machine would suffer first."""
+        code = "import sys; sys.path.insert(0, %r); from sentinel_core import hook; hook.handle = lambda payload: bytearray(4 << 30) and None; hook.main()"
+        payload = {"session_id": "s", "cwd": self.project, "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "1"}
+        r = subprocess.run([sys.executable, "-I", "-c", code % os.path.dirname(SCRIPT)], input=json.dumps(payload), capture_output=True, text=True, timeout=30)
+        self.assertEqual(json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"], "ask", r)
+        self.assertIn("MemoryError", r.stdout)
 
     def test_an_answer_that_takes_too_long_blocks(self):
         """Twice too slow: whatever is stuck may not swallow that."""

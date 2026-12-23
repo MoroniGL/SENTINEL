@@ -13,41 +13,57 @@ import itertools
 import math
 import os
 import re
+import shlex
 
+from . import places
 from .common import Pattern, is_within
-from .lexer import (ASSIGN, CLOSERS, HELD, HOLE, KEYWORDS, MAX_CHOICES, NAME, NEXT, OPENERS, PARAMETER, REDIRECTS, Lexer, Unreadable,
+from .lexer import (ASSIGN, CLOSERS, HELD, HOLE, KEYWORDS, MAX_CHOICES, NAME, NEXT, OPENERS, PARAMETER, REDIRECTS, RESERVED, VARIABLE, Lexer, Unreadable,
                     assignment, expand_braces, group_end, literal, nested, readings, unescape, whole_word, without_commands)
-from .programs import (AROUND, CMAKE, CONTAINERS, CUT_SHORT, CUT_VERBS, GROUPS, INTERPRETERS, KEEP, KNOWN, LIBRARY_FROM_ENV, LINE_OPTIONS, LOADER,
+from .programs import (AROUND, CMAKE, CONSOLES, CONTAINERS, CUT_SHORT, CUT_VERBS, GROUPS, INTERPRETERS, KEEP, KNOWN, LIBRARY_FROM_ENV, LINE_OPTIONS, LOADER,
                        LONG_VALUES, NO_VALUE, ONE_OFF,
-                       ONLY_CHECKS, OWN_OPTIONS, PRIVILEGE, PROGRAM_IMAGES, PYTHONS, RUN_FROM_ENV, RUNNERS, SCRIPT_FROM_ENV, SCRIPTS_OF, SETS_ENV,
-                       SHELLS, SHELLS_OUT, SPECIAL,
-                       STARTS_IN, STARTS_IN_C, TAKE_LINES, TOOL_HOME, VERSIONED, WGET_LONG, WRAPPERS, escapes, held, holds_command, program, watched)
+                       ONLY_CHECKS, OWN_OPTIONS, PRIVILEGE, PROGRAM_IMAGES, PYTHONS, RUN_FROM_ENV, RUNNERS, SAYS, SCRIPT_FROM_ENV, SCRIPTS_OF, SETS_ENV,
+                       SHELLS, SHELLS_OUT, SPECIAL, STARTS_IN, STARTS_IN_C, TAKE_LINES, TOOL_HOME, VERSIONED, VI, WGET_LONG, WRAPPERS, escapes, held, holds_command,
+                       program, says, started_by, watched)
+from .editors import effects
 from .sed import actions
 
 MAX_COMMAND = 60_000
 MAX_DEPTH = 8
 MAX_RUNS = 800
 MAX_COMMANDS = 16
+BLANKS = re.compile(r"[ \t\n]+")
 MAX_TEXT = 1_000_000          # characters in everything one command is read as; a=$a$a doubles a text each time
 MAX_WORK = 30_000             # texts of arguments, each as often as there are folders it may refer to, and five times for the rest
 DECLARE = {"export", "declare", "local", "readonly", "typeset"}
 MOVES = {"cd", "pushd", "popd"}
-BUILTINS = set("trap eval alias hash read mapfile readarray getopts printf shift set unset exit return break continue".split())
+RELINKS = {"ln", "gln", "mv", "cp", "rsync", "git"}              # after them, a name on the disk may lead to another place
+BUILTINS = set("trap eval alias hash read mapfile readarray getopts printf shift set unset exit return break continue let".split())
+# For these the shell keeps NAME=value in front of them, or their code sees it, like that of a function.
+IN_THIS_SHELL = set(": . source eval exec export readonly return set shift times trap unset break continue".split())
+KNOW_LISTS = {"bash", "rbash", "zsh", "source", "."}             # these have x=(a b) and declare; sh is often another shell
+# These take a text for a number or for the name of a variable, and then the shell runs what is in its index: a[$(…)].
+COMPUTES = {"[[", "test", "[", "let", "read", "unset", "printf", "mapfile", "readarray", "getopts"} | DECLARE
+INDEXED = Pattern(r"(?<!\w)[A-Za-z_]\w*\[")
+PROMPTS = {"PS0", "PS1", "PS2", "PS4", "PROMPT"}               # the shell runs what is in these when it shows them
+COUNTED = Pattern(r"(?:\+\+|--)\s*([A-Za-z_]\w*)|(?<!\w)([A-Za-z_]\w*)(?:\[(?:[^\[\]]|\[[^\[\]]*\])*\])?\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?!=))")
 PLAIN = set("echo printf test [ set expr cat grep egrep sed ls basename dirname mkdir rmdir ln cp mv rm touch".split())   # their words are texts
 CODED = Pattern(r"\\(?:0(?!33)|[1-7][0-7]|x(?!1[bB])|[uUc])")     # in an echo: every shell reads these in its own way
 GLOB = Pattern(r"[*?\[]")
 CUT = "\x1f"                  # inside the reader: where the shell cuts the text of a variable into words
+GAP, MIXED = "\x1d", "\x1e"   # in the text of a list: no element has this key; nobody knows which key each of them has
 OUTPUT = "/dev/fd/" + HOLE     # a file with what a program prints: <(…)
 STDIN = Pattern(r"-|/dev/stdin|/(?:dev|proc/self)/fd/\d+")
+ITS_INPUT = Pattern(r"-|/dev/stdin|/(?:dev|proc/self)/fd/0")             # what `cat -` reads, and `cat` alone
 
 
 class Arg:
-    """One argument: its text (every possible one, if a variable has several values)."""
-    __slots__ = ("texts", "dynamic", "glob")
+    """One argument: its text (every possible one, if a variable has several values). `names`: all that nobody knows of it is which files
+    a pattern stands for, as in `for d in packages/*; do rm -r "$d"`. `loose`: what nobody knows of it has no quotes, and may be no word at all."""
+    __slots__ = ("texts", "dynamic", "glob", "names", "loose")
 
-    def __init__(self, texts, dynamic=False, glob=False):
+    def __init__(self, texts, dynamic=False, glob=False, names=False, loose=False):
         self.texts = texts if isinstance(texts, list) else [texts]
-        self.dynamic, self.glob = dynamic, glob
+        self.dynamic, self.glob, self.names, self.loose = dynamic, glob, names, loose
 
     @property
     def text(self):
@@ -60,12 +76,12 @@ class Arg:
 
 class Run:
     """One program the command would start."""
-    __slots__ = ("prog", "args", "path", "dynamic", "reads", "others", "writes", "stdin", "pipe_from", "subs", "made", "sub",
+    __slots__ = ("prog", "args", "path", "dynamic", "reads", "others", "writes", "added", "stdin", "pipe_from", "subs", "made", "sub",
                  "remote", "outer", "folder", "cwds", "env", "via", "upstream")
 
     def __init__(self, prog, args, path="", dynamic=False):
         self.prog, self.args, self.path, self.dynamic = prog, args, path, dynamic
-        self.reads, self.writes = [], []     # redirect targets (Arg)
+        self.reads, self.writes, self.added = [], [], []     # redirect targets (Arg); `added`: those of `writes` that keep what they hold
         self.others = []                     # files it is given in another way, as in 3< FILE
         self.stdin = None                    # literal text fed to it (heredoc, here-string)
         self.pipe_from = []                  # Runs whose output it reads
@@ -84,7 +100,7 @@ class Run:
     def like(self, prog, args, path=None):
         """Another program in the place of this one."""
         new = Run(prog, args, prog if path is None else path, self.dynamic)
-        for name in ("reads", "others", "writes", "stdin", "pipe_from", "subs", "made", "sub", "remote", "outer", "folder", "cwds", "env", "via"):
+        for name in ("reads", "others", "writes", "added", "stdin", "pipe_from", "subs", "made", "sub", "remote", "outer", "folder", "cwds", "env", "via"):
             setattr(new, name, getattr(self, name))
         return new
 
@@ -135,6 +151,45 @@ def printed(run):
 
 
 NOWHERE = "/" + HOLE                                                           # stands for a folder that is only known when the command runs
+SIFTS = {"grep", "egrep", "fgrep", "sort", "uniq", "head", "tail", "tac", "shuf", "cat"}             # they pass on some of the lines, as they are
+TAKES_IN = {"read": "adinNptu", "mapfile": "dnOsuCc", "readarray": "dnOsuCc"}
+
+
+# A day, a number, the name of a system, a commit or version of the project: nothing out of a file. And what changes such a text a little.
+LITTLE = {"date": r"(?!-[a-zA-Z]*f|--fi).*", "seq": r".*", "nproc": r".*", "arch": r"", "uname": r"-[smpori]+", "lsb_release": r"-[csri]+",
+          "dpkg": r"--print-architecture", "git": r"describe|rev-parse|HEAD|main|master|--(?:short|abbrev|tags|always|dirty|verify|abbrev-ref|match|exact-match)(?:=.*)?"}
+TRIMS = {"tr": r".*", "cut": r"-.*|\S|\d[\d,-]*", "head": r"-.*|\d+", "tail": r"-.*|\+?\d+", "sed": r"-[Er]|s([^\w\s\\])(?:(?!\1).)*\1(?:(?!\1).)*\1[gIi\d]*"}
+
+
+def says_little(runs):
+    """Is all that these print a day, a number, the name of a system, or a commit or version of the project?"""
+    return bool(runs) and all(
+        not (r.remote or r.reads or r.stdin is not None or any(a.dynamic or a.glob or ".." in a.text for a in r.args)
+             or "/" in r.path and not r.path.startswith(("/bin/", "/usr/bin/"))) and all(
+            re.fullmatch((TRIMS if r.pipe_from else LITTLE).get(r.prog, "(?!)"), t, re.S) for t in r.words() or [""]) and (
+            r.prog != "git" or r.words()[:1] in (["describe"], ["rev-parse"])) for r in runs)
+
+
+def as_found(run):
+    """Are the words that only the shell will know names that a find or fd came across, just as it prints them?"""
+    def passes(r):
+        if r.prog in ("find", "fd", "fdfind"):
+            return not any(re.match(r"-(?:printf|ls|exec|ok|files0)|--(?:exec|format|list-details)|-[a-zA-Z]*[xXl]\b" if r.prog != "find" else
+                                    r"-(?:printf|ls|exec|ok|files0)", a.text) for a in r.args)
+        if r.prog in TAKES_IN:                   # of `read a b`, the second one begins somewhere in a name
+            return len(positional(r.args, TAKES_IN[r.prog])) <= 1
+        if not r.pipe_from or r.reads or r.stdin is not None:
+            return False
+        opts, words = options(r.args, "knmtSABCe", ("lines", "key", "regexp", "max-count"))
+        names = {n for n, _ in opts}
+        if r.prog == "tr":
+            return [w.text for w in words] in (["\\n", "\\0"], ["\\n", "\\000"])
+        return r.prog == "xargs" or r.prog in SIFTS and not names & {"o", "only-matching", "c", "count", "n" if r.prog.endswith("grep") or r.prog == "cat" else "", "f"} \
+            and len(words) <= (r.prog.endswith("grep") and "e" not in names)
+    if run.via is not None and run.via.prog in ("find", "fd", "fdfind"):          # find -exec rm {}, and nothing else computed the word
+        return all(passes(r) for x in run.subs + run.made for r in [x] + x.feeds())
+    seen = run.feeds()
+    return any(r.prog in ("find", "fd", "fdfind") for r in seen) and all(map(passes, seen))
 
 
 def path_told(runs):
@@ -142,7 +197,9 @@ def path_told(runs):
     if not runs or any(r.remote or r.prog not in ("cd", "pwd", "dirname", "basename", "realpath", "readlink") or r.pipe_from
                        or any(a.dynamic or a.glob or len(a.texts) > 1 for a in r.args) for r in runs):
         return None
-    last = runs[-1]
+    inner, last = {id(x) for r in runs for x in r.subs}, runs[-1]              # that of "$(dirname "$0")" in cd "$(dirname "$0")" && pwd
+    if sum(r.prog != "cd" and id(r) not in inner for r in runs) > 1:           # each of them prints something
+        return None
     opts, words = options(last.args)
     names, words = {n for n, _ in opts}, [w.text for w in words]
     if last.prog == "pwd":
@@ -166,28 +223,68 @@ def taken_in(prog, args, stdin):
         words = [a.text for a in args if a is not name and a.text != "-v" and not (name and a.text == "-v" + name.text)]
         text = None if name is None or any(a.dynamic or len(a.texts) > 1 for a in args) else formatted(*words)
         return {} if text is None or not NAME.fullmatch(name.text) else {name.text: text}
-    if prog == "getopts" or stdin is None or HOLE in stdin or "$" in stdin:
+    if prog == "getopts" or stdin is None or HOLE in stdin or re.search(r"\$(?!\()", stdin):
         return {}
     opts, names = options(args, "adinNptu" if prog == "read" else "dnOsuCc")
-    names, array = [a.text for a in names if NAME.fullmatch(a.text)], [v.text for n, v in opts if n == "a" and v is not None and prog == "read"]
-    lines = stdin.split("\n") if prog != "read" or any(n == "d" for n, _ in opts) else [stdin.split("\n")[0]]
+    if {n for n, _ in opts} & set("dnNOsuCckqz") or "\\" in stdin and prog == "read" and not any(n == "r" for n, _ in opts):
+        return {}                                 # it takes only a part, or takes something out
+    names, array = [a.text for a in names], [v.text for n, v in opts if n == "a" and v is not None and prog == "read"]
+    if not all(map(NAME.fullmatch, names + array)):
+        return {}
+    lines = stdin.split("\n") if prog != "read" else [stdin.split("\n")[0]]
     if prog != "read" or array:
         return {name: CUT + CUT.join(lines if prog != "read" else lines[0].split()) for name in (array or names or ["MAPFILE"])[:1]}
     if len(names) < 2:
-        return {name: "\n".join(lines) for name in names or ["REPLY"]}
-    fields = lines[0].split(None, len(names) - 1)
+        return {name: "\n".join(lines).strip(" \t\n") for name in names} or {"REPLY": "\n".join(lines)}
+    fields = lines[0].strip(" \t").split(None, len(names) - 1)
     return {name: fields[n] if n < len(fields) else "" for n, name in enumerate(names)}
 
 
-CUT_OUT = re.compile(r": ?(-?\d{1,4}|(?=:))(?:: ?(-?\d{1,4}))?")
+CUT_OUT = re.compile(r":(?!-) ?(-?\d{1,4}|(?=:))(?:: ?(-?\d{1,4}))?")
+PART = re.compile(r"\[(-?\d{1,4})(?:,(-?\d{1,4}))?\]")
+SURE = re.compile(r"(?:[\w\s./,:;@%+=*?-]|\[!?[\w.,/:@%+=-]+\])+")              # patterns that every shell reads alike
 FEW = re.compile(r": ?(?:\d{0,4}: ?[1-8]|-[1-8](?:: ?\d{1,4})?)")            # ${KEY:0:4}, ${KEY: -4}
 
 
+def elements(text):
+    """{key: element} of a list. A text is the first element of one."""
+    items = text.split(CUT)[1:] if text[:1] == CUT else [text] * bool(text)
+    return {k: t for k, t in enumerate(items) if t not in (GAP, MIXED)}
+
+
+def listing(places, sure=True):
+    """The text of a list with {key: element}. `sure`: are these its keys?"""
+    if sure and max(places, default=0) < 1000:
+        return CUT + CUT.join(places.get(k, GAP) for k in range(max(places, default=-1) + 1))
+    return CUT.join(["", MIXED] + [places[k] for k in sorted(places)])
+
+
+def as_read(text):
+    """What shells see of a list. bash passes over its gaps; zsh, which counts from 1, has an empty element there."""
+    if GAP not in text and MIXED not in text:
+        return [text]
+    items = text.split(CUT)[1:]
+    return [CUT + CUT.join(t for t in items if t not in (GAP, MIXED))] + [
+        CUT + CUT.join("" if t == GAP else t for t in items[1:])] * (items[0] == GAP)
+
+
+def one_of(text, index):
+    """What ${NAME[index]} may be: any element of a list, none, or what zsh takes out of a text. That one counts from 1, and from the end
+    with a -. `index`: "" when nobody knows it."""
+    items = text.split(CUT)[1:] if CUT in text else [text]
+    found, m = [x for x in items if x or x == text], PART.fullmatch(index)
+    if m and (m.group(2) or CUT not in text):
+        parts, first, last = items if CUT in text else text, int(m.group(1)), int(m.group(2) or m.group(1))
+        some = parts[max(0, first - 1 if first > 0 else len(parts) + first if first else 0):last if last >= 0 else len(parts) + last + 1]
+        found.append(some if CUT not in text else CUT + CUT.join(some))
+    return found + [""] * (not m or m.group(2) is not None or not 0 < int(m.group(1)) < len(items))
+
+
 def changed(text, how):
-    """What ${NAME%.x}, ${NAME/a/b} or ${NAME:0:3} makes of a value; None for a form that this does not evaluate."""
-    if CUT in text:                               # each element of an array, or some of them
-        items = [t if how[:1] == ":" else changed(t, how) for t in text.split(CUT)]
-        return None if None in items else CUT.join(items)
+    """What ${NAME%.x}, ${NAME/a/b} or ${NAME:0:3} makes of a value; None for a form that this does not evaluate like every shell."""
+    if CUT in text:                               # each element of an array
+        items = [changed(t, how) for t in text.split(CUT)[1:]]
+        return None if None in items or not text.startswith(CUT) else CUT + CUT.join(items)
     if len(text) > 1000 or len(how) > 200 or re.search(r"[$`'\"\\]", how):
         return None
     m = CUT_OUT.fullmatch(how)
@@ -195,19 +292,25 @@ def changed(text, how):
         rest = text[int(m.group(1) or 0):]
         return None if (m.group(2) or "")[:1] == "-" else rest if m.group(2) is None else rest[:int(m.group(2))]
     m = re.fullmatch(r"(%%?|##?)(.+)", how, re.S)
+    if m and not SURE.fullmatch(m.group(2)):
+        return None                               # [[:digit:]], [^a], +(a|b), <1-9>
     if m:
         cuts = [n for n in range(len(text) + 1) if fnmatch.fnmatchcase(text[n:] if how[0] == "%" else text[:n], m.group(2))]
         n = (max if m.group(1) in ("%", "##") else min)(cuts, default=None)
         return text if n is None else text[:n] if how[0] == "%" else text[n:]
-    m = re.fullmatch(r"/([/#%]?)([^/*?\[]+)(?:/(.*))?", how, re.S)
+    m = re.fullmatch(r"/([/#%]?)([^/*?\[]*)(?:/(.*))?", how, re.S)
     if m:
         kind, old, new = m.group(1), m.group(2), m.group(3) or ""
+        if re.search(r"^[#%]|[(<|~^]", old) or "&" in new or not old and kind not in ("#", "%"):
+            return None
+        if not old:                               # ${x/#/r} puts it in front
+            return new + text if kind == "#" else text + new
         if kind in ("#", "%"):
             return new + text[len(old):] if kind == "#" and text.startswith(old) else text[:-len(old)] + new if kind == "%" and text.endswith(old) else text
         return text.replace(old, new, -1 if kind else 1)
     if how in ("^", ","):
         return (text[:1].upper() if how == "^" else text[:1].lower()) + text[1:]
-    return {"^^": text.upper(), ",,": text.lower()}.get(how, text if re.fullmatch("@[A-Za-z]", how) else None)
+    return {"^^": text.upper(), ",,": text.lower()}.get(how)
 
 
 def formatted(form="", *values):
@@ -236,21 +339,35 @@ def formatted(form="", *values):
 # --------------------------------------------------------------------------
 
 
+def in_index(texts):
+    """What runs when the shell takes one of these texts for a number or the name of a variable: a[$(…)]."""
+    found = []
+    for t in texts:
+        for m in INDEXED.finditer(t) if "$(" in t or "`" in t else ():
+            index = t[m.end():max(t.find("]", m.end()), 0) or None]
+            if "$(" in index or "`" in index:
+                found.append(t[m.end():])
+            if len(found) > 20:
+                raise Unreadable("too many commands stand in an index")
+    return [script for t in found for script in nested(t)]
+
+
 def plain(arg):
     """An argument that is not cut into words."""
-    return Arg([t.replace(CUT, " ") for t in arg.texts], arg.dynamic, arg.glob) if any(CUT in t for t in arg.texts) else arg
+    texts = [t.replace(CUT + GAP, "").replace(CUT + MIXED, "").replace(CUT, " ") for t in arg.texts]
+    return Arg(texts, arg.dynamic, arg.glob, arg.names) if any(CUT in t for t in arg.texts) else arg
 
 
 def pieces(arg):
     """For each text an argument may have, the words it is cut into."""
     marked = any(HOLE in t or "$" in t for t in arg.texts)           # then these show which words nobody knows
-    return [[Arg(w, arg.dynamic and (not marked or HOLE in w or "$" in w), arg.glob) for w in t.split(CUT) if w or w == t] for t in arg.texts]
+    return [[Arg(w, arg.dynamic and (not marked or HOLE in w or "$" in w), arg.glob, arg.names, arg.loose) for w in t.split(CUT) if w or w == t] for t in arg.texts]
 
 
 def commands(args, functions=()):
     """Every command these words can be: one for each text of the program, of a word that is cut into several, and of one that may be
     an option or a verb, because the rules look at all the texts of a file but only at the first one of these."""
-    args = [Arg([t for t in a.texts if t] or [""], a.dynamic, a.glob) if "" in a.texts else a for a in args]          # "" is no file
+    args = [Arg([t for t in a.texts if t] or [""], a.dynamic, a.glob, a.names) if "" in a.texts else a for a in args]          # "" is no file
     name = args[0].text if args else ""
     telling = re.compile("(?!)" if name in functions else "-.*" if name in PLAIN else r"[^\s/]+")
     choices = [pieces(a) if len(a.texts) > 1 and not k or any(CUT in t or len(a.texts) > 1 and telling.fullmatch(t) for t in a.texts) else [[a]]
@@ -265,7 +382,9 @@ def commands(args, functions=()):
 
 def joined(args, by=" "):
     """Each text that these arguments can be together: "a b" and "a c" for a and one that is b or c."""
-    rows = max([len(a.texts) for a in args] or [1])
+    if math.prod(len(a.texts) for a in args) <= MAX_CHOICES:
+        return [by.join(texts) for texts in itertools.product(*[a.texts for a in args])]
+    rows = max(len(a.texts) for a in args)
     return [by.join(a.texts[min(n, len(a.texts) - 1)] for a in args) for n in range(rows)]
 
 
@@ -332,13 +451,18 @@ class Reader:
         self.env = {"HOME": [home], "PWD": [cwd]} if cwd else {"HOME": [home]}
         self.exported = {}                        # what later programs find in their environment
         self.unknown = set()                      # variables that hold something computed
+        self.names = set()                        # those of them that hold a name that a pattern stands for, and nothing else
         self.unsure = set()                       # those that got their value in code that may not have run
         self.fresh = []                           # those that got their first value in what is being read, in this order
         self.gone = ""                            # the exit, return, break or continue that was read: nothing after it runs
         self.uses = []                            # every variable that was used, and how many texts it had then
         self.made_by = {}                         # variable -> the runs that computed it, by id
-        self.blanks = re.compile(r"^$|[ \t\n]+")  # where the shell cuts the text of a variable: at $IFS
+        self.blanks = [BLANKS]                    # where the shell may cut the text of a variable: at $IFS
+        self.poor = False                         # is this for a shell that may know no lists and no `declare`, like sh?
+        self.fed = False                          # was there a coproc? Then nobody knows what the programs that wait for something get
+        self.numbered, self.given_texts = [], []  # the files and the texts that are to be read as /dev/fd/3 and so on
         self.functions = {}                       # name -> the tokens of each definition of it
+        self.goes_on = set()                      # the aliases that end in a blank: the word after them may be one too
         self.called, self.active = set(), {}      # the functions that were called; those being read right now -> where in `uses` they began
         self.params = None if args is None else [args]              # what $1, $2, … of the function or shell that is being read may be
         self.locals = []                          # the names that these functions declared as local
@@ -397,6 +521,7 @@ class Reader:
                 name, texts, unknown = group.earlier
                 self.env[name] = list(dict.fromkeys(self.env.get(name, []) + texts))[:MAX_CHOICES]
                 self.unknown |= {name} if unknown else set()
+                self.names -= {name} if unknown else set()
             if group.subshell:
                 self.back(group.places[0])
             elif group.complete:
@@ -430,15 +555,21 @@ class Reader:
                     self.go(group.places[0][0])
                     group.branches.next()
                     group.complete = head == "else"
-                if head not in KEYWORDS and head not in CLOSERS:
+                self.fed = self.fed or head == "coproc"
+                if head not in RESERVED:
                     break
             before = len(self.runs)
+            fed = stdin is not None or any(op in ("<", "<&") for op, _ in redirects)
+            if (stdin is not None) + sum(op in ("<", "<&") for op, _ in redirects) > 1:
+                raise Unreadable("two things at once are the input of a program, and some shells read both")
+            if self.fed and words and not (closed or group.pipeline or fed):
+                stdin = HOLE
             with self.reading(inner, into, used):
-                if closed and (stdin is not None or any(op in ("<", "<&") for op, _ in redirects)):
+                if closed and fed:
                     self.give(closed, redirects, stdin)
                     redirects, stdin = [r for r in redirects if r[0] not in ("<", "<&")], None
                 self.went = None
-                if words or redirects:
+                if words or redirects or stdin is not None:
                     self.before = group.pipeline
                     self.simple(words, redirects, stdin, depth, sub)
                 went = self.went if head in MOVES and head not in self.functions and not fails else None
@@ -464,6 +595,18 @@ class Reader:
             k = at = group_end(tokens, start)
             self.stands_for(name, tokens[start:k])
 
+        def nameless(start):
+            """zsh: () { … } WORDS. It runs at once, with the words behind it."""
+            nonlocal k, at, words
+            finish()
+            while tokens[start:start + 1] == [("op", "\n")]:
+                start += 1
+            k, name = group_end(tokens, start), "function %d" % len(self.functions)
+            at = max(start, k - 1)
+            if k > start:                              # and () COMMAND is just that command
+                self.stands_for(name, tokens[start:k])
+                words = [[("lit", name, True)]]
+
         while k < len(tokens):
             kind, value = tokens[k]
             k += 1
@@ -486,25 +629,39 @@ class Reader:
                     word, words = words[-1], words[:-2]
                     define(word, k + 2 * (tokens[k:k + 2] == [("op", "("), ("op", ")")]))
             elif kind == "test":
-                for w in value:
-                    value_of(w)
+                for script in in_index([t for w in value for t in value_of(w).texts]):
+                    inner.extend(self.aside(script, depth))
             elif kind == "heredoc":
                 stdin, quoted = value
                 scripts, stdin = ([], stdin) if quoted else without_commands(stdin, self.only)
                 for script in scripts:
                     inner.extend(self.aside(script, depth))
-            elif kind == "sum":
-                for script in nested(value):
+            elif kind == "further":                    # 3<<EOF: for whoever reads /dev/fd/3
+                scripts, text = ([], value[0]) if value[1] else without_commands(value[0], self.only)
+                self.given_texts.append(text)
+                for script in scripts:
                     inner.extend(self.aside(script, depth))
+            elif kind == "sum":
+                for script in nested(value) + self.in_sum(value):
+                    inner.extend(self.aside(script, depth))
+                self.counts(value)
+                if words and literal(words[-1]) == "for":
+                    finish()                           # zsh: for (( … )) COMMAND
             elif value == "in":                        # case WORD in
                 value_of(words[-1])
                 words = words[:-2]
                 finish()
                 begin()
                 label = 0
-            elif value == "<<<":
+            elif value in ("<<<", "3<<<"):
                 if k < len(tokens) and tokens[k][0] == "word":
-                    stdin = "\n".join(value_of(tokens[k][1]).texts)
+                    text = "\n".join(value_of(tokens[k][1]).texts)
+                    if value == "<<<":
+                        if stdin is not None:
+                            raise Unreadable("two things at once are the input of a program, and some shells read both")
+                        stdin = text
+                    else:
+                        self.given_texts.append(text)
                     k += 1
             elif value in REDIRECTS:
                 if k < len(tokens) and tokens[k][0] == "word":
@@ -518,6 +675,11 @@ class Reader:
             elif value == "(" and words and tokens[k:k + 1] == [("op", ")")]:
                 word, words = words[-1], words[:-1]
                 define(word, k + 1)
+            elif value == "(" and tokens[k:k + 1] == [("op", ")")]:
+                nameless(k + 1)
+            elif value == ";" and [literal(w) for w in words] == ["function"] and [(kind, literal(word)) for kind, word in tokens[k:k + 1]] == [("word", "{")]:
+                words = []
+                nameless(k)                            # function { … } WORDS
             elif value == "(":
                 finish()
                 begin(subshell=True)
@@ -582,6 +744,8 @@ class Reader:
         """The programs of a function when it is called like this. When it calls itself, nobody knows with what in the end."""
         starts = self.active.setdefault(run.prog, [])
         self.called.add(run.prog)
+        if run.prog in self.goes_on and run.args and run.args[0].text in self.functions:
+            raise Unreadable("an alias in it ends in a blank, so the word behind it may be one too")
         if len(starts) == 2:
             return
         for name in self.late(starts[0]) if starts else ():
@@ -684,10 +848,12 @@ class Reader:
     # -- expansions --------------------------------------------------------
     def arg(self, parts, depth, cut=False):
         """`cut`: mark in the texts where the shell would cut an unquoted variable into words. An array is always marked."""
-        texts, tail, dynamic, glob, first = [""], [], False, False, True
+        texts, tail, dynamic, glob, first, loose = [""], [], False, False, True, False
+        whole = sum(p[:2] != ("lit", "") for p in parts) == 1
         for p in parts:
-            choices, unknown, stars = self.expand(p, first, depth, cut)
-            dynamic, glob, first = dynamic or unknown, glob or stars, first and p[:2] == ("lit", "")
+            choices, unknown, stars = self.expand(p, first, depth, cut, whole)
+            dynamic, glob, first = unknown if unknown is True else dynamic or unknown, glob or stars, first and p[:2] == ("lit", "")
+            loose = loose or cut and unknown is True and p[3:4] != (True,)
             if len(choices) == 1:
                 tail.append(choices[0])
                 continue
@@ -696,12 +862,14 @@ class Reader:
                 texts, dynamic = texts[:MAX_CHOICES] + [HOLE], True
             self.grow(sum(map(len, texts)))
         texts = [t + "".join(tail) for t in texts]
+        if cut and "" in texts and not any(p[2] if p[0] == "lit" else p[3:4] == (True,) for p in parts):
+            texts = [t or CUT for t in texts]             # an empty $x alone is no word
         self.grow(sum(map(len, texts)))
-        return Arg(texts, dynamic, glob)
+        return Arg(texts, bool(dynamic), glob, dynamic == "names", loose)
 
-    def expand(self, part, first, depth, cut):
-        """What a part of a word becomes: its possible texts, whether it may be another one, and whether a * or ? in it is a pattern.
-        `first`: no text stands before it."""
+    def expand(self, part, first, depth, cut, whole=False):
+        """What a part of a word becomes: its possible texts, whether it may be another one ("names": only one that a pattern stands for), and
+        whether a * or ? in it is a pattern. `first`: no text stands before it. `whole`: it is all of the word."""
         kind, value = part[:2]
         if kind == "lit":
             text, unknown = value, HOLE in value
@@ -712,39 +880,83 @@ class Reader:
                 else:
                     unknown = True
             return [text], unknown, not part[2] and GLOB.search(text) is not None
-        if kind in ("var", "item", "edit"):
-            held = self.edited(value, part[2], part[3], depth) if kind == "edit" else self.variable(value)
-            self.uses.append((value, set(self.variable(value).texts)))
-            self.used.update(self.made_by.get("@" if value == "0" or PARAMETER.fullmatch(value) else value, {}))
+        if kind in ("var", "item", "bare", "edit"):
+            held = self.value(part, depth, cut)
             texts = held.texts if first else [t.removeprefix(CUT) for t in held.texts]              # "x$@" is x$1 $2 $3
-            if kind == "item":                    # one element may be any of them
-                texts = list(dict.fromkeys(x for t in texts for x in t.split(CUT) if x or x == t)) or [""]
+            unknown = "names" if held.names else held.dynamic
             if not cut or part[3]:
-                return texts, held.dynamic, held.glob
-            return [self.blanks.sub(CUT, t) for t in texts], held.dynamic, any(GLOB.search(t) for t in texts)
+                return texts, unknown, held.glob
+            cuts = [b.sub(CUT, t) for t in texts for b in self.blanks]               # and zsh does not cut it
+            return list(dict.fromkeys(cuts + texts)), unknown, any(GLOB.search(t) for t in texts)
         if kind == "pattern":                          # !(a|b)
             return ["*"], first, True
         if kind == "array":
-            items = self.listed([word for kind, word in Lexer(value).tokens(plain=True) if kind == "word"], depth)
-            text = CUT + CUT.join(re.sub(r"^\[[^\]]*\]\+?=", "", a.text) for a in items)
-            return [text], any(a.dynamic for a in items), any(a.glob for a in items)
-        known = self.known_output(value) if kind == "sub" else None
+            args = [self.arg(w, depth, True) for kind, word in Lexer(value).tokens(plain=True) if kind == "word" for w in expand_braces(word)]
+            some = [pieces(a) for a in args]
+            many = math.prod(map(len, some)) > MAX_CHOICES
+            found = [[a for words in some for a in words[n % len(words)]] for n in range(MAX_CHOICES)] if many else [
+                [a for words in chosen for a in words] for chosen in itertools.product(*some)]
+            texts = list(dict.fromkeys(self.in_order([a.text for a in items]) for items in found))
+            return texts, many or any(a.dynamic for a in args), any(a.glob for a in args)
+        known = self.known_output(value) if kind == "sub" and (whole or not re.match(r"\s*(?:which|command|type)\b", value)) else None
         if known:
             return known, False, False
         made = self.aside(value, depth)
         self.collected.extend(made)
         if kind == "into":
             self.fed_by_it.extend(made)
-        if kind == "sub" and re.fullmatch(r"\s*(?:echo|printf)\s[^$`;&|<>()#\n]*", value):
+        if kind == "sub" and re.fullmatch(r"\s*(?:echo|printf)\s[^$`;&|<>()#\n]*", value) and not {"echo", "printf"} & self.functions.keys():
             texts = [t.rstrip("\n") for t in printed(made[0]) or [" "]]
             if not re.search(r"[\s*?\[]", "".join(texts)):          # $(echo .env) is just .env; a name in codes hides something
                 return texts, re.search(r"\\[0-7xuU]", value) is not None, False
         # What this command links or moves is not on the disk yet.
-        moved = any(r.prog in ("ln", "gln", "mv", "cp", "rsync", "git") for r in self.runs) and any(r.prog in ("realpath", "readlink") for r in made)
+        moved = any(r.prog in RELINKS for r in self.runs) and any(r.prog in ("realpath", "readlink") for r in made)
         told_path = path_told(made) if kind == "sub" and not moved else None
         if told_path:
             return told_path, False, False
         return [OUTPUT if kind == "from" else HOLE], True, False
+
+    def in_order(self, items):
+        """The text of a list. Its elements may say where they stand: ([2]=c [0]=a b)."""
+        told, last, places = [re.match(r"\[([^\]]*)\]\+?=", t) for t in items], -1, {}
+        sure = all(m is None or re.fullmatch(r"\d{1,6}", m.group(1)) for m in told)
+        for m, t in zip(told, items):
+            last = int(m.group(1)) if sure and m else last + 1
+            places[last] = t[m.end():] if m else t
+        return listing(places, sure)
+
+    def put(self, text, key, value, adds=False, had=True):
+        """What a variable may hold after NAME[key]=value. zsh counts from 1, and in a text it puts this in the place of one letter.
+        `had`: did the variable have a value?"""
+        places, sure = elements(text), MIXED not in text and re.fullmatch(r"\d{1,6}", key)
+        self.grow(len(text) + len(value))
+        n = int(key) if sure else max(places, default=-1) + 1
+        found = [listing({**places, n: places.get(n, "") * adds + value}, sure)]
+        if sure and had and text[:1] != CUT and 0 < n <= len(text) + 1:
+            found.append(text[:n - 1 + adds] + value + text[n:])
+        elif sure and GAP not in text and 0 < n <= len(places):
+            found.append(listing({**places, n - 1: places.get(n - 1, "") * adds + value}))
+        return found
+
+    def added(self, text, more):
+        """What a variable may hold after NAME+=more. A text that is added to a list goes to its first element, but not in zsh."""
+        if more[:1] != CUT and text[:1] != CUT:
+            return [text + more]
+        items = more.split(CUT)[more[:1] == CUT:]
+        self.grow(len(text) + len(more))
+        longer = [listing({**places, **dict(enumerate(items, max(places, default=-1) + 1))}, MIXED not in text + more)
+                  for places in [elements(text)] + [{0: ""}] * (not text)]                      # is it empty, or does it have no value?
+        return longer if more[:1] == CUT else self.put(text, "0", more, True)[:1] + longer
+
+    def counts(self, text):
+        """(( i++ )) or $(( i = 3 )): these variables hold another number now."""
+        for before, behind in COUNTED.findall(text):
+            self.assign(ASSIGN.match((before or behind) + "="), Arg("$#", True))
+
+    def in_sum(self, text):
+        """The commands in the values of the variables that stand in an index in this sum: bash 3.2, zsh and mksh read $x once more in a[$x]."""
+        names = {braced or bare for braced, bare in VARIABLE.findall(text[text.index("["):][:2000])} if "[" in text else ()
+        return [script for name in sorted(names) for t in self.variable(name).texts for script in nested(t)]
 
     def only(self, name):
         """The text of a variable that can hold no other, or None."""
@@ -770,38 +982,118 @@ class Reader:
         unknown = name in self.unknown or not known
         if unknown and not any(HOLE in t or "$" in t for t in known or ()):
             known = (known or []) + ["$" + (name or "?") + HOLE * (name in self.unknown)]
-        return Arg(known + more, unknown)
+        return Arg(known + more, unknown, names=unknown and name in self.names and not more)
 
-    def edited(self, name, how, quoted, depth):
-        """${NAME…}: what a variable may hold with something done to it, or something else in its place."""
-        held = self.variable(name)
+    def value(self, part, depth, cut):
+        """What $NAME, ${NAME[N]} or ${NAME%x} may stand for."""
+        kind, name, how, quoted = part[:4]
+        index, one = None if name == "#" else part[4] if kind == "edit" else how, quoted and (name == "*" or "[*]" in part)       # "$*" is one word
+        name = "@" if name == "*" else name
+        whole, source = name == "@" or index in ("[@]", "[*]"), self.variable(name)
+
+        def pick(held):
+            if not whole and not index and kind != "bare":
+                return self.first_too(held, quoted or not cut)
+            texts = list(dict.fromkeys(x for t in held.texts for x in as_read(t)))
+            if whole:
+                return Arg(texts, held.dynamic, held.glob)
+            texts = [x for t in texts for i in [index] * (not held.dynamic) + [""] * (held.dynamic or t not in held.texts) for x in one_of(t, i)]
+            unsure = not PART.fullmatch(index) and any(len(t) > 1 and CUT not in t for t in held.texts)               # zsh takes one letter of a text
+            others = [t + index for t in self.first_too(held, True).texts] if kind == "bare" else []
+            return Arg(list(dict.fromkeys(others + texts)), held.dynamic or unsure, held.glob or kind == "bare")
+
+        if name == "#" and how or kind == "edit" and re.match(r":(?![-=+?])|\[", how):          # $(( … )), ${x:N} and ${x[N]} with a sum for the N
+            for script in self.in_sum(how[1:] if kind == "edit" else how):
+                self.collected.extend(self.aside(script, depth))
+        if name == "#" and how:
+            self.counts(how)
+            for word in re.findall(r"[A-Za-z_]\w{0,99}", how[:2000]):
+                self.used.update(self.made_by.get(word, {}))
+        held = self.edited(name, how, quoted, depth, pick, whole) if kind == "edit" else pick(source)
+        self.uses.append((name, set(source.texts)))
+        self.used.update(self.made_by.get("@" if name == "0" or PARAMETER.fullmatch(name) else name, {}))
+        texts, dynamic = held.texts, held.dynamic or any(MIXED in t for t in source.texts)
+        if one:
+            texts = [t.removeprefix(CUT).replace(CUT, by) for t in texts for by in self.between()]
+            if kind == "edit" and how[:1] in tuple("#%/^,"):              # zsh makes one word of a list before it changes it
+                texts += [changed(t, how) or t for t in self.first_too(source, True).texts]
+        if dynamic and not any(t.strip(CUT) for t in texts):               # an empty word would not show that something may be there
+            texts = ["$" + name + HOLE] + texts
+        return Arg(list(dict.fromkeys(texts)), dynamic, held.glob, held.names and not any(MIXED in t for t in source.texts))
+
+    def first_too(self, held, joins):
+        """$NAME for a list: its first element in bash, but in zsh all of them, and these are one word in quotes."""
+        texts = []
+        for t in held.texts:
+            texts += [elements(t).get(0, "")] + as_read(t) * (not joins)
+            texts += [seen[1:].replace(CUT, by) for seen in as_read(t) for by in self.between()] if joins and t[:1] == CUT else []
+        return Arg(list(dict.fromkeys(texts)), held.dynamic, held.glob, held.names)
+
+    def edited(self, name, how, quoted, depth, pick, whole):
+        """${NAME…}: what a variable may hold with something done to it, or something else in its place. `pick` gives that part of what it
+        holds which NAME or NAME[index] means. `whole`: is that all of a list?"""
+        held = pick(self.variable(name))
+        if how == ":" and name == "@":            # in ksh, that is $0 and all of them
+            return Arg(["$0"], True)
+        if CUT_OUT.fullmatch(how) and (whole or any(CUT in t for t in held.texts)):
+            return self.some_of(name, how, whole)
         if how.startswith("!"):                   # ${!NAME}: the variable whose name it holds
             self.uses.append((name, set(held.texts)))
-            found = [self.variable(t) for t in held.texts if HELD.fullmatch(t)]
+            found = [self.first_too(self.variable(t), True) for t in held.texts if HELD.fullmatch(t)]
             for t in held.texts:
                 self.used.update(self.made_by.get(t, {}))
-            held = Arg([t for a in found for t in a.texts] or ["$" + HOLE], held.dynamic or not found or any(a.dynamic for a in found))
+            held = Arg([t for a in found for t in a.texts] + [name] * self.poor or ["$" + HOLE], held.dynamic or not found or any(a.dynamic for a in found))
             how = how[1:]
+        for script in [s for t in held.texts for s in nested(t)] if how == "@P" else ():
+            self.collected.extend(self.aside(script, depth))
         m = re.match(r":?([-=+?])", how)
         if not m:
             # What nobody knows stays so when it is cut, but a few letters of it are not the value any more.
             unknown = (HOLE if FEW.fullmatch(how) else "") if held.dynamic and CUT_OUT.fullmatch(how) else None
             after = [changed(t, how) if unknown is None or t[:1] != "$" else unknown or t for t in held.texts] if how else held.texts
-            return Arg([b if b is not None else a for a, b in zip(held.texts, after)], held.dynamic or None in after, held.glob)
+            texts = [b if b is not None else a for a, b in zip(held.texts, after)] + [""] * ("" in held.texts)               # it may have no value
+            # ${d%/}, ${f##*/} or ${f%.old} does to every name what it does to a pattern that ends like this. Nobody can say that of the others.
+            told = [t for t in held.texts if t[:1] != "$"]
+            exact = not how or None not in after and not any("**" in t for t in told) and (
+                how in ("%/", "%%/", "##*/", "#*/", "%/*", "%%/*") or re.fullmatch(r"%[\w./-]+", how) and all(t.endswith(how[1:]) for t in told))
+            return Arg(list(dict.fromkeys(texts)), held.dynamic or None in after, held.glob, held.names and bool(exact))
         instead = self.arg(whole_word(how[m.end():], quoted), depth)
         if m.group(1) == "+":                     # ${NAME:+this} when it has a value
             return Arg(list(dict.fromkeys([""] + instead.texts)), instead.dynamic, instead.glob)
         if m.group(1) == "?":                     # ${NAME:?} ends the script when it has none
-            held = self.variable(name, [])
+            held = pick(self.variable(name, []))
             return Arg([t for t in held.texts if t or how[0] != ":"] or ["$" + name], held.dynamic, held.glob)
-        held = self.variable(name, instead.texts)                     # ${NAME:-this}, where the rest is a word of its own
+        held = pick(self.variable(name, instead.texts))               # ${NAME:-this}, where the rest is a word of its own
         texts = [t for t in held.texts if t or how[0] != ":" or t in instead.texts]
         held = Arg(texts, instead.dynamic or held.dynamic and texts != instead.texts, held.glob or instead.glob)
         if m.group(1) == "=" and NAME.fullmatch(name):
+            known = self.env.get(name, [])
             self.sets(name)
-            self.env[name] = texts[:MAX_CHOICES]
+            self.env[name] = list(dict.fromkeys(texts + known + self.at_first(known, instead.texts)))[:MAX_CHOICES]
             self.unknown |= {name} if held.dynamic else set()
         return held
+
+    def some_of(self, name, how, whole):
+        """${@:2} or ${NAME[@]:0:3}: the elements of a list from this one on, or so many of them."""
+        held, (first, many) = self.variable(name), CUT_OUT.fullmatch(how).groups()
+        first, many, texts = int(first or 0), int(many) if many else None, []
+        if (many or 0) < 0 or any(MIXED in t for t in held.texts):
+            return Arg([x for t in held.texts for x in as_read(t)], True, held.glob)
+        for t in held.texts:
+            items = ["$0"] * (name == "@") + (t.split(CUT)[1:] if t[:1] == CUT else [t])                  # $0 is the first of ${@:0}
+            for row in ([items] + [["" if x == GAP else x for x in items[1:]]] * (items[0] == GAP)) * (whole or t[:1] == CUT):
+                begin = first if first >= 0 else len(row) + first
+                texts.append(CUT + CUT.join([x for x in row[begin:] if x != GAP][:many] if begin >= 0 else []))
+            if not whole or t[:1] != CUT or self.poor:                 # letters of a text, and some shells take them of "$*"
+                texts.append(changed(" ".join(items[1:]) if name == "@" else elements(t).get(0, ""), how) or "")
+                if self.poor and name == "@":                          # busybox does, and keeps the words of "$@" apart
+                    texts.append(CUT + "\n".join(x.replace("\n", " ") for x in items[1:])[first:][:many].replace("\n", CUT))
+        return Arg(list(dict.fromkeys(texts)), held.dynamic or name == "@" and not first, held.glob)
+
+    def between(self):
+        """What "$*" has between its words: the first character of $IFS."""
+        held = self.env.get("IFS", [" "]) + [" "] * ("IFS" in self.unsure)
+        return list(dict.fromkeys(t[:1] for t in held))
 
     def shift(self, count=""):
         """$2 becomes $1, and so on; nobody knows how often when there is no number."""
@@ -815,10 +1107,9 @@ class Reader:
         self.params = every if self.params is not None and len(every) <= MAX_CHOICES else None
 
     def parameter(self, name, args):
-        """$1, $@ or $* when these are the arguments."""
-        if name in "@*":
-            texts = [CUT + t for t in joined(args, CUT)] if name == "@" else joined(args)
-            return Arg(texts, any(a.dynamic for a in args), any(a.glob for a in args))
+        """$1 or $@ when these are the arguments."""
+        if name == "@":
+            return Arg([CUT + t for t in joined(args, CUT)], any(a.dynamic for a in args), any(a.glob for a in args))
         args = args[:int(name)]
         if any(a.dynamic or a.glob for a in args):             # it may be one word, or many
             return Arg("$" + name + HOLE, True)
@@ -830,15 +1121,18 @@ class Reader:
 
     def known_output(self, script):
         """What a substitution gives, where that is harmless and predictable: every text it may be."""
+        if not {"which", "command", "type", "echo", "pwd", "git", "mktemp", "npm", "brew", "go", "true"}.isdisjoint(self.functions):
+            return None
         words = re.sub(r"\"?(?:\$TMPDIR|\$\{TMPDIR(?::-/tmp/?)?\})([\w./-]*)\"?", r"/tmp/\1", script).split()
         s = " ".join(words)
         if s in ("pwd", "pwd -P", "git rev-parse --show-toplevel"):
-            return [self.cwds[-1]] if self.cwds[-1] else None
+            here = self.physical(self.cwds[-1]) if s == "pwd -P" and self.cwds[-1] else self.cwds[-1]
+            return [here] if here else None
         if words[:1] == ["mktemp"] and ".." not in s and all(
                 re.fullmatch(r"-[dqut]+|--suffix=[\w.-]+|[\w.-]+", w) or "XXX" in w and re.fullmatch(r"[\w./-]+", w) for w in words):
             return [words[-1] if words[-1].startswith("/") else "/tmp/sentinel-mktemp"]
         # $(which rm) is just rm, and $(command -v python3 || command -v python) is one of the two
-        found = [re.fullmatch(r"(?:which|command -v|type -[pP]|echo) (['\"]?)([\w./:@+-]+)\1(?: 2> ?/dev/null)?|true", part)
+        found = [re.fullmatch(r"(?:which|command -v|type -[pP]|echo) (['\"]?)([\w./:@+][\w./:@+-]*)\1(?: 2> ?/dev/null)?|true", part)
                  for part in s.split(" || ")]
         if all(found) and found[0].group(2):
             return [m.group(2) for m in found if m.group(2)]
@@ -856,19 +1150,33 @@ class Reader:
         if m.group(0) != name + "=":
             before, array = self.variable(name).texts, "[" in m.group(0) or texts[0].startswith(CUT)
             self.uses.append((name, set(before)))
-            dynamic = dynamic or not (known or array)
-            texts = [k + CUT * ("[" in m.group(0)) + t for k in (before if known or not array else [""]) for t in texts]
+            dynamic, key, adds = dynamic or not (known or array), re.search(r"\[(.*)\]\+?=$", m.group(0), re.S), m.group(0).endswith("+=")
+            texts = [new for k in (before if known or not array else [""]) for t in texts
+                     for new in (self.put(k, key.group(1), t, adds, bool(known)) if key else self.added(k, t))]
+        else:
+            texts = texts + self.at_first(known, texts)
         self.sets(name)
+        self.unsure |= {name} if self.poor and m.group(0) != name + "=" else set()
         texts = list(dict.fromkeys(texts + known))
         self.env[name] = texts[:MAX_CHOICES]
         if dynamic:
             self.computed(name)
         if len(texts) > MAX_CHOICES:
             self.anything(name)
-        if name == "IFS":
-            self.blanks = re.compile("^$|[ \\t\\n%s]+" % re.escape("".join(texts)))
+        self.cuts(name)
         if name in RUN_FROM_ENV or name in SCRIPT_FROM_ENV or name in LIBRARY_FROM_ENV:
             self.export(name)                     # `set -a` exports without saying so
+
+    def at_first(self, known, texts):
+        """For bash, x=v changes only the first element of a list."""
+        return [self.put(k, "0", t)[0] for k in known if k[:1] == CUT for t in texts if t[:1] != CUT]
+
+    def cuts(self, name):
+        """What follows from the value of a variable that means something to the shell itself."""
+        if name == "IFS":
+            self.blanks = [BLANKS] + [re.compile("[%s]+" % re.escape(t)) for t in self.env[name] if t]
+        for script in [s for t in self.env[name] for s in nested(t)] if name in PROMPTS else ():
+            self.aside(script, len(self.active))
 
     def sets(self, name):
         """From here on this variable has a value."""
@@ -885,6 +1193,7 @@ class Reader:
     def computed(self, name):
         """This variable gets something that nobody can know before the command runs."""
         self.unknown.add(name)
+        self.names.discard(name)
         self.made_by[name] = {**self.made_by.get(name, {}), **{id(r): r for r in self.collected}, **self.used}
 
     def export(self, name):
@@ -916,14 +1225,14 @@ class Reader:
 
     def simple(self, words, redirects, stdin, depth, sub):
         k = 0
-        while k < len(words) and literal(words[k]) in KEYWORDS and not (        # /usr/bin/time, with its options
+        while k < len(words) and literal(words[k]) in RESERVED and not (        # /usr/bin/time, with its options
                 literal(words[k]) == "time" and k + 1 < len(words) and (literal(words[k + 1]) or "").startswith("-")):
             k += 1
         words = words[k:]
         head = literal(words[0]) if words else None
         if head in ("for", "select") and len(words) > 1:
             self.loop(literal(words[1]), words[3:] if len(words) > 2 and literal(words[2]) == "in" else [[("var", "@", None, True)]], depth)
-        if head in CLOSERS or head in ("for", "select"):       # of for (( … )) the lexer took the rest
+        if head in ("for", "select"):              # of for (( … )) the lexer took the rest
             words = []
 
         values = []
@@ -935,16 +1244,20 @@ class Reader:
         words = [w for word in words[len(values):] for w in expand_braces(word)]           # an assignment keeps its braces
         if not words:
             special = []
-            for m, parts in values:
-                value = self.arg(parts, depth)
+            for m, parts, key in values:
+                value = self.one(parts, depth)
+                self.arg(key, depth)
+                self.computes(value.texts, depth)
                 self.assign(m, value)
                 if m.group(1) in self.exported:
                     special.append(plain(Arg([m.group(1) + "=" + t for t in value.texts], value.dynamic)))
             self.only_redirects(special, redirects, stdin, sub)
             return
-        env = {m.group(1): plain(self.arg(parts, depth)) for m, parts in values}
+        env = {m.group(1): plain(self.arg(parts, depth)) for m, parts, _ in values}
+        self.arg([p for _, _, key in values for p in key], depth)
+        self.computes([t for a in env.values() for t in a.texts], depth)
         if literal(words[0]) in DECLARE:
-            self.declare([self.arg(w, depth) for w in words], redirects, stdin)
+            self.declare([self.one(w, depth) for w in words], redirects, stdin, env)
             return
         here = self.here
         for args in commands([self.arg(w, depth, True) for w in words], self.functions):
@@ -955,19 +1268,37 @@ class Reader:
             elif own[0].text in MOVES:
                 self.change_folder(own, here, redirects, stdin, any(env["CDPATH"].texts if "CDPATH" in env else self.env.get("CDPATH", [])))
             elif own[0].text in DECLARE:          # builtin export X=…
-                self.declare(own, redirects, stdin)
+                self.declare(own, redirects, stdin, env)
             else:
+                begin = len(self.fresh)
+                if own[0].text in IN_THIS_SHELL or own[0].text in self.functions:
+                    self.receive(env)
+                own_values = set(self.fresh[begin:])
+                self.computes([t for a in own[1:] for t in a.texts] if own[0].text in COMPUTES else (), depth)
                 run = self.launch(args, redirects, stdin, depth, sub, env)
                 if args[0].text in self.functions:
                     self.call(run, depth, sub)
+                self.unsure |= own_values                 # some shells keep x in `x=1 eval …`
+
+    def one(self, parts, depth):
+        """A word that is not cut, as in x=$@. Only x=(…) is a list."""
+        value = self.arg(parts, depth)
+        if any(p[0] == "array" for p in parts) or not any(CUT in t for t in value.texts):
+            return value
+        return Arg([t.removeprefix(CUT).replace(CUT, by) for t in value.texts for by in self.between()][:MAX_CHOICES], value.dynamic, value.glob)
 
     def only_redirects(self, exports, redirects, stdin, sub):
-        """No program: `> file` alone still truncates it, and $(< file) is what is in it."""
-        if redirects or exports:
+        """No program: `> file` alone still truncates it, and $(< file) is what is in it. In zsh, < FILE is a cat, also elsewhere."""
+        if redirects or exports or stdin is not None:
             run = Run("export" if exports else "", exports)
             self.attach(run, redirects, stdin)
-            run.prog = "cat" if sub and run.reads else run.prog
+            run.prog = "cat" if not exports and (run.reads or stdin is not None) else run.prog
             self.add(run)
+
+    def computes(self, texts, depth):
+        """Reads what runs when the shell takes one of these for a number or for the name of a variable."""
+        for script in in_index(texts):
+            self.collected.extend(self.aside(script, depth))
 
     def loop(self, name, words, depth):
         """for NAME in WORDS."""
@@ -977,19 +1308,30 @@ class Reader:
             self.unknown.discard(name)
             if not values or len(values) > MAX_CHOICES or any(v.dynamic or v.glob for v in values):
                 self.computed(name)
-            self.env[name] = [v.text for v in values[:MAX_CHOICES]]
+                self.names |= {name} if 0 < len(values) <= MAX_CHOICES and all(v.names or not v.dynamic for v in values) else set()
+            texts = [v.text for v in values[:MAX_CHOICES]]
+            self.env[name] = texts + self.at_first(self.env.get(name, []), texts)[:MAX_CHOICES]
 
-    def declare(self, args, redirects, stdin):
-        head = args[0].text
+    def declare(self, args, redirects, stdin, env):
+        head, flags = args[0].text, "".join(b.text for b in args[1:] if re.fullmatch(r"[-+]\w+", b.text))
+        poor = self.poor and head in ("declare", "typeset")
+        self.receive(env)
+        self.computes([t for a in args[1:] for t in a.texts], len(self.active))
         for a in args[1:]:
             m = ASSIGN.match(a.text)
             if m:
                 self.assign(m, Arg([t[m.end():] for t in a.texts], a.dynamic, a.glob))
             name = m.group(1) if m else a.text
-            if name in self.env and head == "local" and not (m and self.active):          # outside of a function it does nothing
+            if name in self.env and (poor or head == "local" and not (m and self.active)):          # outside of a function it does nothing
                 self.unsure.add(name)
             if name in self.env and (head == "export" or any(re.fullmatch(r"-\w*x\w*", b.text) for b in args[1:])):
                 self.export(name)
+            if head == "export" and "n" in flags or re.search(r"\+\w*x", flags):
+                self.exported.pop(name, None)
+            elif NAME.fullmatch(name) and head != "export" and re.search("[luicnZLR]", flags):
+                # Every value of it is changed, or it stands for another variable.
+                for other in [name] + [t for t in self.variable(name).texts if "n" in flags and NAME.fullmatch(t)]:
+                    self.anything(other)
             self.locals += [name] if head != "export" else []
         run = Run(head, [plain(a) for a in args[1:]], head)
         self.attach(run, redirects, stdin)
@@ -1010,7 +1352,8 @@ class Reader:
             elif to and to.dynamic or base is None and not t.startswith("/") or searches and t[:1] not in ("/", "."):
                 folder = None
             else:
-                folder = os.path.normpath(os.path.join(base or "/", t))
+                folder = os.path.join(base or "/", t)
+                folder = self.physical(folder) if any(re.fullmatch(r"-[Pe@]*P[Pe@]*", a.text) for a in args[1:]) else os.path.normpath(folder)
             self.go((folder, base, stack))
             went.append(folder)
         if redirects or self.collected:
@@ -1021,6 +1364,11 @@ class Reader:
         if to is None and prog != "cd" or to and to.text == "-":
             self.cwds = [c for c in self.left if c not in self.cwds] + self.cwds
         self.left += [c for c in cwds if c not in self.left]
+
+    def physical(self, path):
+        """The place that a path leads to, for `cd -P`; None when the command itself may change that."""
+        changed = any(r.prog in RELINKS for r in self.runs)
+        return None if changed else places.both_forms(places.straight(path) if "/../" in path + "/" else path)[-1]
 
     def leads_to(self, args, to, folders):
         """Every folder in which we are once this cd has worked; None when nobody can say."""
@@ -1044,6 +1392,8 @@ class Reader:
             if op == "<" and re.fullmatch(r"/dev/stdin|/(?:dev|proc/self)/fd/0", target.text):
                 continue                          # its input stays what it was
             (run.others if op == "3<" else run.reads if op in ("<", "<&") else run.writes).append(target)
+            self.numbered += [target] if op == "3<" else []
+            run.added += [target] if op in (">>", "&>>") else []
         run.stdin = stdin
 
     def add(self, run):
@@ -1060,11 +1410,12 @@ class Reader:
             raise Unreadable("commands are nested too deeply")
         head, rest = args[0], args[1:]
         dynamic = head.dynamic and not (len(head.texts) == 1 and TOOL_HOME.fullmatch(head.text))
-        prog = head.text if dynamic else program(head.text)
+        prog = head.text if dynamic else started_by(head.text)
         rest = whole_verb(prog, whole_options(prog, no_dashes(rest) if prog in ("pip", "go", "R", "Rscript") else rest))
         rest, told_it = plain_options(prog, rest, self.variable)
         run = Run(prog, rest, head.text, dynamic or (head.glob and prog != "[") or len(head.texts) > 1)
-        run.sub, run.env, run.via = sub, dict(self.exported, **(env or {}), **told_it), via
+        run.sub, run.via = sub, via
+        run.env = {name: a for name, a in {**self.exported, **(env or {}), **told_it}.items() if a is not None}          # None: taken out by env -u
         self.attach(run, redirects, stdin)
         again = dict(redirects=redirects, stdin=stdin, depth=depth + 1, sub=sub, env=env, via=via)
 
@@ -1093,11 +1444,19 @@ class Reader:
             """A whole command line in one argument, as in sh -c."""
             self.launch([Arg("sh"), Arg("-c"), arg], **again)
 
+        if prog == "env":
+            again["env"] = {**(env or {}), **dict.fromkeys(taken_out(rest, self.exported))}
         folder, place = starts_in(prog, rest), self.place()
         if folder:
             self.change_folder([Arg("cd"), folder], self.here)
-        for value in option_values(rest, *LINE_OPTIONS.get(prog, ("", ""))):
+        for value in [*option_values(rest, *LINE_OPTIONS.get(prog, ("", ""))), *(old_letters(rest, "IF") if prog == "tar" else ())]:
             line(Arg([re.sub(r"^exec=", "", t) for t in value.texts], value.dynamic))
+        for value in option_values(rest, "o", "") if prog in ("ssh", "scp", "sftp", "ssh-copy-id", "autossh", "sshfs") else ():
+            m = re.match(r"(?i)(?:(?:proxy|local|knownhosts)command|ssh_command)\s*[= ]\s*(.+)", value.text, re.S)
+            if m and m.group(1).lower() != "none":
+                line(Arg(m.group(1), value.dynamic))
+        for value in option_values(rest, "", "pre hostname-bin") if prog == "rg" else ():             # rg --pre CMD runs it on every file
+            start([value] + positional(rest, "ABCEMTdefgjmrt", ("pre", "pre-glob", "glob", "iglob", "type", "type-not", "regexp", "file")) + [Arg("./*")])
         fed = [stdin] if stdin is not None else printed(self.before[0]) if len(self.before) == 1 and not run.reads else None       # its input
         if prog == "sed":
             scripts, programs, files = sed_script(rest)
@@ -1113,9 +1472,15 @@ class Reader:
         for m in filter(None, (AROUND[prog].fullmatch(t) for t in [t for a in rest for t in a.texts] + (fed or []) if prog in AROUND)):
             more = " ".join(a.text.partition("=")[2] for a in rest if a.text.startswith("-Dexec.args="))
             line(Arg(m.group(1) + " " * bool(more) + more, HOLE in m.group()))
+        begun = [c for text in [editor_commands(rest)] + (fed or []) for c in editor_starts(rest, text)] if prog in VI else []
+        for command in dict.fromkeys(filter(None, begun)):
+            line(Arg(command, HOLE in command))
+        if None in begun:
+            raise Unreadable("an editor is told to do too much")
         if prog in SHELLS_OUT:
             for command in dict.fromkeys(c for word in [t for a in rest for t in a.texts] + (fed or []) for text in held(word) for c in escapes(text)):
-                line(Arg(command))
+                if command not in begun:
+                    line(Arg(command))
 
         if prog in PRIVILEGE:
             self.add(run)
@@ -1163,15 +1528,12 @@ class Reader:
                 self.launch([Arg("sh")], **dict(again, redirects=redirects + [("<", f) for f in files]))
         elif prog == "ssh" and rest:
             self.add(run)
-            for value in option_values(rest, "o", ""):
-                m = re.match(r"(?i)(?:proxy|local|knownhosts)command\s*[= ]\s*(.+)", value.text, re.S)
-                if m and m.group(1).lower() != "none":
-                    line(Arg(m.group(1), value.dynamic))
-            after = over_ssh(rest)
+            fed = stdin is not None or run.reads
+            after = over_ssh(rest) or [Arg("sh")] * bool(fed or self.before)          # without a command, a shell there reads the input
             with self.away("machine", run):
                 made = [r for text in joined(after) for r in self.read(text, depth + 1, sub)] if after else []
-                if made and (stdin is not None or run.reads):
-                    self.give(made, redirects, stdin)
+            if made and fed:
+                self.give(made, redirects, stdin)
         elif prog in CONTAINERS or prog in ("kubectl", "oc"):
             run.args, inner = in_container(prog, rest)
             self.add(run)
@@ -1184,7 +1546,10 @@ class Reader:
                 start(words)
         else:
             self.add(run)
-            if prog in RUNNERS or prog in ONE_OFF:
+            opened = console(run)
+            if opened:
+                start(opened)
+            elif prog in RUNNERS or prog in ONE_OFF:
                 self.runner(prog, rest, start, start_behind)
             elif prog in ("just", "cmake", "ansible", "gcc", "g++", "cc", "clang"):
                 self.named_by_option(prog, rest, start, line)
@@ -1213,15 +1578,22 @@ class Reader:
                     line(Arg([t.partition("=")[2] for t in a.texts], a.dynamic))
                     self.cwds = cwds              # nothing of it runs here
                 for name, eq, text in [t.partition("=") for t in a.texts] if file or "=" in a.text else ():
+                    self.goes_on |= {name} if text[-1:] in (" ", "\t") else set()
                     text = "command " * (text.split()[:1] == [name]) + text                # alias rm='rm -i' does not go round in circles
                     starts = Lexer(text).tokens() if eq else [("word", [("lit", file.text, True)])]
                     self.stands_for(name, starts + [("word", [("var", "@", None, True)])])
                     self.called.add(name)         # nobody has to call it
+        elif prog == "let":
+            for t in [t for a in rest for t in a.texts]:
+                self.counts(t)
         elif prog in ("read", "mapfile", "readarray", "getopts", "printf"):
-            known = taken_in(prog, rest, run.stdin)
+            each = option_value(rest, "C", "", "dnOsuc") if prog in ("mapfile", "readarray") else None
+            if each:                              # a command for every few lines
+                line(each)
+            known = taken_in(prog, rest, run.stdin) if prog == "printf" or not ("IFS" in run.env or self.env.get("IFS")) else {}
             for name, text in known.items():
-                self.sets(name)
-                self.env[name] = list(dict.fromkeys([text] + self.env.get(name, [])))
+                self.assign(ASSIGN.match(name + "="), Arg(text))
+                self.unsure |= {name} if prog != "read" or text[:1] == CUT else set()             # not every shell knows this
             for a in rest if prog != "printf" else option_values(rest, "v", ""):
                 if NAME.fullmatch(a.text) and a.text not in known:        # it puts what it reads or prints in a variable
                     self.anything(a.text)
@@ -1239,6 +1611,9 @@ class Reader:
                     self.unsure.add(a.text)
                     if a.text in self.exported:
                         self.export(a.text)
+                elif ASSIGN.match(a.text + "=") and a.text.partition("[")[0] in self.env:               # unset 'x[0]'
+                    held = self.env[a.text.partition("[")[0]]
+                    held[:] = [listing(elements(t), False) for t in held]
         elif prog in ("exit", "return", "break", "continue"):
             self.gone = prog
 
@@ -1255,24 +1630,27 @@ class Reader:
             elif kind == "input" and stdin and stdin.strip() != HOLE:
                 self.read(stdin, depth + 1, sub)
 
-    def receive(self, run):
-        """What a shell or a script that this run starts finds in its environment."""
-        for name, a in run.env.items():           # the unknown one first: that is the one that the rules look at
+    def receive(self, env, behind=()):
+        """What a shell, a script or a function finds in its environment. `behind`: the runs that computed something in it, by id."""
+        for name, a in env.items():               # the unknown one first: that is the one that the rules look at
             texts = self.env.get(name, [])
             self.sets(name)
             self.env[name] = list(dict.fromkeys(a.texts + texts if a.dynamic else texts + a.texts))
             if a.dynamic:
                 self.unknown.add(name)
-                self.made_by[name] = {**self.made_by.get(name, {}), **run.behind()}
+                self.names.discard(name)
+                self.made_by[name] = {**self.made_by.get(name, {}), **dict(behind or {**{id(r): r for r in self.collected}, **self.used})}
+            self.cuts(name)
 
     @contextlib.contextmanager
     def child(self, run, code):
         """Another shell starts in the same folder, with the variables of its environment. One that was set here without an
         export is empty there, unless it was in the environment before."""
         self.grow(len(self.env))
-        kept, place = (self.exported, self.unsure, self.blanks, self.name), self.place()
+        kept, place = (self.exported, self.unsure, self.blanks, self.name, self.poor), self.place()
+        self.poor = run.prog not in KNOW_LISTS
         self.exported, self.unsure = dict(self.exported), self.unsure | self.env.keys() - run.env.keys() - {"HOME", "PWD", "OLDPWD"}
-        self.receive(run)
+        self.receive(run.env, run.behind())
         words = shell_options(run.args, run.prog)[1]                  # sh -c 'rm "$1"' name x, or sh -s x
         if code:
             words = words[1:]
@@ -1280,7 +1658,7 @@ class Reader:
         with self.given(run, None if words and (words[0].dynamic or words[0].glob) else words[1:] if code else words):
             yield
             self.leave(place[2])
-        self.exported, self.unsure, self.blanks, self.name = kept
+        self.exported, self.unsure, self.blanks, self.name, self.poor = kept
         self.back(place)
 
     @staticmethod
@@ -1334,13 +1712,14 @@ class Reader:
         """Nothing is known about this program: whatever it might start is judged as if it did."""
         found, read = 0, {id(a) for a in option_values(rest, *LINE_OPTIONS.get(prog, ("", "")))}
         for k, a in enumerate(rest):
-            text = a.text.strip()
-            if id(a) in read:
+            text, before = a.text.strip(), rest[k - 1].text if k else ""
+            if id(a) in read or prog not in TAKE_LINES and (SAYS.fullmatch(before) and "=" not in before or SAYS.fullmatch(text) or says(text)):
                 continue
             if re.search(r"\s", text):
-                if prog in TAKE_LINES or any(holds_command(t) for t in a.texts):
+                values = [re.sub(r"^(?:--?[\w.-]+=|-[cex](?=[\w./~-]+\s))", "", t) for t in a.texts]          # --exec='rm x', -c'rm x'
+                if prog in TAKE_LINES or any(holds_command(t) for t in values):
                     try:
-                        line(Arg([t.replace("\\n", "\n") for t in a.texts], a.dynamic))
+                        line(Arg([t.replace("\\n", "\n") for t in values], a.dynamic))
                     except Unreadable:
                         if prog in TAKE_LINES:
                             raise
@@ -1349,7 +1728,8 @@ class Reader:
                         line(Arg(command))
             else:
                 word = text.partition("=")[2] if text.startswith("-") else text
-                if word and watched(word):
+                # src/env and http://h/env are no programs, bin/env and ./env may be.
+                if word and watched(word) and (not re.search(r"/.*/|[^./]/", word) or re.search(r"(?:^|/)(?:\.|s|gnu)?bin/[^/]+$", word)):
                     found += 1
                     if found > 40:
                         raise Unreadable("it names too many programs")
@@ -1470,6 +1850,28 @@ def as_script(prog, flags, words):
     return words
 
 
+def console(run):
+    """`manage.py shell -c X` does what python -c X does, and `rails console < x` what ruby < x does: those words, or None."""
+    kind, words = told(run.name, run.args) if run.name in INTERPRETERS else ("file", [Arg(run.path)] + run.args)
+    if kind not in ("file", "module") or not words:
+        return None
+    name, args = os.path.basename(words[0].text), words[1:]
+    at = None if name in CONSOLES else next((k for k in first_words(args) if name + " " + args[k].text in CONSOLES), -1)
+    if at == -1:
+        return None
+    language, takes_code, letters, names, plain = CONSOLES[name if at is None else name + " " + args[at].text]
+    rest = args if at is None else args[at + 1:]
+    code = next(option_values(rest, letters, names), None) or next(iter(positional(rest, letters, names.split()) if plain == "code" else []), None)
+    return [Arg(language)] + ([Arg(takes_code), code] if code is not None else positional(rest, letters, names.split()) if plain == "file" else [])
+
+
+def old_letters(args, wanted):
+    """The values of these letters in the first word of tar, which needs no dash: tar cIf PROGRAM x.tar y. -H and -L take one on Linux only."""
+    letters = args[0].text if args and re.fullmatch("[A-Za-z]+", args[0].text) else ""
+    found = {id(a): a for valued in ("bCfFgIKNTVX", "bCfFgHIKLNTVX") for c, a in zip([c for c in letters if c in valued], args[1:]) if c in wanted}
+    return found.values()
+
+
 def over_ssh(args):
     """The words that `ssh HOST …` runs on the other machine. It takes options after the host too."""
     letters = "BbcDEeFIiJLlmOopQRSWw"
@@ -1520,7 +1922,8 @@ def for_each(prog, args, texts):
         for n, a in enumerate(args):
             m = re.fullmatch(flags, a.text, re.S)
             if m:
-                end = next((j for j in range(n + 1, len(args)) if args[j].text in (";", "+")), len(args))
+                # With find a + ends the command only behind {}.
+                end = next((j for j in range(n + 1, len(args)) if args[j].text == ";" or args[j].text == "+" and prog == "find" and args[j - 1].text == "{}"), len(args))
                 words = [Arg(t, a.dynamic) for t in m.groups() if t] + args[n + 1:end]            # fd -Xrm
                 out.append(fill(words, mark) + [unknown] * (prog != "find" and not any(re.search(mark, w.text) for w in words)))
     elif prog == "xargs":
@@ -1543,6 +1946,10 @@ def for_each(prog, args, texts):
         if mark:                                  # xargs -I{} cmd {}: the input goes where the mark is
             any_of = Arg([a.text for a in known], any(a.dynamic for a in known))
             out += [fill(inner, re.escape(mark), v) for v in [any_of] * bool(known) + [unknown] * in_doubt]
+            said = [n for n, v in options(own, "adEILnPsJRS", SPECIAL["xargs"][2], "iel")[0] if n in ("I", "i", "replace", "L", "l", "max-lines") or
+                    n in ("n", "max-args") and v is not None and v.text != "1"]
+            if inner and said[-1:] and said[-1] not in ("I", "i", "replace"):             # GNU: a later -L or -n2 takes -I back
+                out.append(inner + known[:20] + [unknown] * in_doubt)
         elif inner:
             words, size = value("n", "max-args"), value("L", "max-lines") or "1" * any(re.match("-[0oprtx]*l", a.text) for a in own)
             units, size = ([1] * len(known), words) if words else ([len(row) for row in rows], size)               # -n2: two at a time; -L1: a line
@@ -1609,6 +2016,15 @@ def starts_in(prog, args):
     return Arg([t for a in folders for t in a.texts], any(a.dynamic for a in folders)) if folders else None
 
 
+def taken_out(args, every):
+    """The variables that `env -u NAME` or `env -i` takes out of the environment."""
+    own = args[:len(args) - len(skip_options(args, "uCaPS", 0, {"unset", "chdir", "argv0", "split-string"}))]
+    opts, words = options(own + args[len(own):][:1], "uCaPS", ("unset", "chdir", "argv0", "split-string"))
+    names = {n for n, _ in opts}
+    return list(every) if names & {"i", "ignore-environment"} or [w.text for w in words[:1]] == ["-"] else [
+        t for n, v in opts if n in ("u", "unset") and v is not None for t in v.texts]
+
+
 def split_string(args):
     """The text of env's -S, and the words after it, which belong to the command as they are; (None, []) without it."""
     k = 0
@@ -1661,6 +2077,27 @@ def sed_script(args):
     opts, words = options(args, "efl", ("expression", "file", "line-length"), "i")                # -if: f is the ending of a copy
     scripts, programs = ([v for n, v in opts if n in names and v is not None] for names in (("e", "expression"), ("f", "file")))
     return (scripts, programs, words) if scripts or programs else (words[:1], [], words[1:])
+
+
+def editor_commands(args):
+    """The commands in the options of vi and ex: -c X, --cmd X and +X."""
+    return "\n".join([t for a in option_values(args, "c", "cmd") for t in a.texts] + [t[1:] for a in args for t in a.texts if t[:1] == "+"])
+
+
+def editor_starts(args, text):
+    """The shell commands that this text for vi, ex or ed starts, and None when there are too many to look at. One that is handed what is in the
+    editor gets the files, and what was typed in."""
+    out, typed = [], []
+    files = [w.text for w in positional(args, "cSsuUTwWitqp", ("cmd", "startuptime", "log", "listen", "servername")) if w.text[:1] not in ("+", "!")]
+    for letter, value in effects(text):
+        if letter == "a":
+            typed.append(value)
+        elif letter in "e?":
+            out.append(value or None)
+        elif letter == "i":
+            held = ["cat " + shlex.quote(name) for name in files[:5]] + ["printf '%s\\n' " + shlex.quote(t) for t in typed[-5:]]
+            out += ["%s | %s" % (source, value) for source in held] or [value]
+    return out
 
 
 # With these --exec names the program at the other end, which is this machine when the address is a folder.
@@ -1768,8 +2205,8 @@ def plain_options(prog, args, variable):
     --expand-url 'https://{{n}}/'` is curl --url https://x/, and `wget -e post_data=x` is wget --post-data=x."""
     if prog == "wget":
         more, env = [], {}
-        for value in option_values(args, "e", "execute"):
-            name, eq, text = value.text.partition("=")
+        for value, text in [(v, t) for v in option_values(args, "e", "execute") for t in v.texts]:
+            name, eq, text = text.partition("=")
             name, text = re.sub(r"[\s_-]", "", name).lower(), text.strip()
             if name.endswith("proxy") and eq:
                 env[name[:-5] + "_proxy"] = Arg(text, value.dynamic)
@@ -1780,11 +2217,13 @@ def plain_options(prog, args, variable):
         return args + more, env
     if prog != "curl" or not any(a.text.startswith("--expand-") for a in args):
         return args, {}
-    known, out, k = {}, [], 0
+    known, out, k, left = {}, [], 0, MAX_COMMAND
 
     def fill(m):
+        nonlocal left                                    # --expand-variable 'a={{a}}{{a}}' doubles a text each time
         text, change = known.get(m.group(1), ""), m.group(2)
-        return text if text[:1] in ("$", HOLE) or change in ("", ":trim") else HOLE
+        left -= len(text)
+        return text if left > 0 and (text[:1] in ("$", HOLE) or change in ("", ":trim")) else HOLE
 
     while k < len(args):
         option = re.fullmatch(r"--(expand-)?([\w.-]+)", args[k].text)
@@ -1796,11 +2235,13 @@ def plain_options(prog, args, variable):
         if option.group(1):
             texts = [FILLED_IN.sub(fill, t) for t in value.texts]
             value = Arg(texts, value.dynamic or any(HOLE in t or "$" in t for t in texts if t not in value.texts), value.glob)
-        gives = GIVES.fullmatch(value.text) if name == "variable" else None
-        if gives:                                    # %NAME is a variable of the environment, NAME@FILE what is in a file
-            known[gives.group(2)] = variable(gives.group(2)).text if gives.group(1) else gives.group(4) if gives.group(3) == "=" else HOLE
-            value = Arg("@" + gives.group(4)) if gives.group(3) == "@" else value
-        out += [Arg("--" + name), value]
+        files = []
+        for gives in filter(None, map(GIVES.fullmatch, value.texts if name == "variable" else ())):
+            # %NAME is a variable of the environment, NAME@FILE what is in a file.
+            given = variable(gives.group(2)).texts if gives.group(1) else [gives.group(4)] if gives.group(3) == "=" else [HOLE]
+            known[gives.group(2)] = given[0] if len(given) == 1 == len(value.texts) else HOLE
+            files += ["@" + gives.group(4)] if gives.group(3) == "@" else []
+        out += [Arg("--" + name), Arg(files, value.dynamic, value.glob) if files else value]
     return out, {}
 
 

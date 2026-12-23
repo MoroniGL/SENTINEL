@@ -35,8 +35,10 @@ classifier.
 
 A yes is for what the question shows. When the same reason may come up again, such as
 sending to one host, the question says that your yes counts for the rest of the session.
-For running code from somewhere it never does: the next time it may be other code. Paths
-in a question are the real ones: of a link, the place it leads to.
+For a file that was downloaded it counts until something changes that file, and never for
+the place it came from: the next time, that may hand out other code. For a key from `.env`
+it counts for that key, that file and that host. Paths in a question are the real ones: of
+a link, the place it leads to.
 
 ## Rules
 
@@ -50,7 +52,7 @@ Several can match one call; the strictest answer wins.
 | `secret-exfil` | deny | a secret and a way out in the same command. All environment variables together count as a secret |
 | `secret-in-args` | deny | a credential of a known form is written out in a call that leaves the machine. In a command that only goes to hosts you approved or named for this, it passes: that is how a token is used |
 | `secret-file` | ask | shows or changes a file that usually holds secrets, such as `.env` |
-| `secret-send` | ask | reads a secret and sends to a host you approved |
+| `secret-send` | ask | sends something to a host you approved or named, in the same command that reads a file with secrets. The question names the file and the variables |
 | `secret-commit` | ask | `git add` would take a secret file along, also one in a subfolder. What `.gitignore` leaves out does not count |
 | `hardcoded-secret` | ask | writes a credential of a known form into a file, with an editor or with a command. A Google key next to the word Firebase or Maps does not count: everybody who opens the site gets it |
 | `env-dump` | ask | prints or stores all environment variables, with a command such as `env` or in code, or one that is a secret by its name |
@@ -80,7 +82,7 @@ Several can match one call; the strictest answer wins.
 | `remote-exec` | deny | downloads or decodes code and runs it in one step |
 | `remote-control` | deny | hands a shell to another machine; ask for merely opening a port |
 | `command-injected` | deny, ask | the exact command is written in a passage that gives the agent orders. A question if that is only a doubt, or if the user typed it after that |
-| `downloaded-code` | ask | runs a file that was downloaded or cloned in this session |
+| `downloaded-code` | ask | runs a file that this session got from elsewhere: a download, a script out of a clone or an archive, or a copy of one |
 | `unreadable` | ask | the command cannot be read, what runs is only known when it runs, or it starts more code than SENTINEL reads. Refused if it is nested too deeply to check |
 
 **Destruction, power, persistence**
@@ -89,7 +91,7 @@ Several can match one call; the strictest answer wins.
 |---|---|---|
 | `destroy-critical` | deny | deletes a home folder or a system folder, or writes over a disk |
 | `destroy` | ask | deletes outside the project, all of the project, or its history; or empties a folder that the same command only just unpacked or cloned, where a link may lead anywhere |
-| `data-loss` | ask | deletes data on a service: a database, or something through a connected tool |
+| `data-loss` | ask | deletes data on a service: a database, or something through a connected tool. A script that creates again every table it drops passes, when the database is on this machine |
 | `privilege` | deny | administrator rights: `sudo`, setuid, privileged containers. The policy can turn it into a question |
 | `path-outside` | ask | writes or deletes outside the project, also by cloning, unpacking or copying to there. Folders that you gave Claude Code for good (`additionalDirectories` in your own settings) count as the project |
 | `persistence` | ask | something that keeps running, or keeps a door open, after the task: cron, services, shell profiles, git hooks, the settings and the accepted keys of SSH |
@@ -125,23 +127,41 @@ or in the middle of what a command says (`npm -g config set registry …`). bash
 and dash do not read every text the same way. Where they differ and something could hide in
 that, or where the command has a mistake in it, it is a question, and it is refused when a
 rough look at its parts finds something that is refused. The code inside options and small
-languages counts too, such as `tar --to-command='…'`, `awk 'BEGIN { system("…") }'` or the
-`e` of `sed`.
+languages counts too, such as `tar --to-command='…'`, `awk 'BEGIN { system("…") }'`, the
+`e` of `sed`, or what `vim -c`, `ex` and `ed` are told to write and to start.
 
 Each program is judged in the folder where it runs, so after `cd ~` a
 `rm -rf notes` is about your home folder. A `cd` that may have failed counts both ways:
 `cd build && rm -rf *` passes when that folder exists, `cd build; rm -rf *` is a question.
 A link counts as what it leads to, also one that the command itself makes; `rm -rf link`
-takes only the link away, and `rm -rf link/` empties the folder behind it. A command that
-does too much to check is a question.
+takes only the link away, and `rm -rf link/` empties the folder behind it. Names that a
+loop or `find` hands on are judged by the pattern they come from, so
+`for d in packages/*; do rm -rf "$d/dist"; done` passes; names that are only known when the
+command runs are a question. So is a command that does too much to check.
 
 **Code in a command** (`python -c`, `node -e`, a heredoc) is searched for what it starts,
 writes, deletes and sends, also when that is put together from pieces or handed to a
 function of the same code. Fetching a page is not sending. A body, a file, the output of a
-command, all environment variables, or what a web page holds is, also when it stands in the
-address or in the headers. A search does not count, also when `curl -G` puts it into the
-address. An address with much encoded data in it does; one commit does not, nor a checksum
-that says what it is (`sha256:…`).
+command, all environment variables, one that is a secret by its name, or what a web page
+holds is, also when it stands in the address or in the headers. A search does not count,
+also when `curl -G` puts it into the address, nor does a date, a number or the version of
+the project (`?day=$(date +%F)`). An address with much encoded data in it does; one commit
+does not, nor a checksum that says what it is (`sha256:…`).
+
+**Files remember where they came from.** SENTINEL notes which files a call brought in: a
+download, a clone, what came out of an archive, what a container left in a shared folder.
+It follows them through copies, also onto a server, and through programs that make one file
+out of another. Changing a line does not make such a file yours, writing it anew does. A
+clone is built and tested like your own project (`npm ci`, `make`); running one of its
+scripts (`./install.sh`) is a question.
+
+**What a command changes and then uses** counts too. When one command changes a script, a
+`Makefile` or `package.json` and starts what is in it, SENTINEL judges what the change puts
+in. It asks when the text of the whole file comes from somewhere it cannot see, as in
+`python3 gen.py > x.sh && sh x.sh`. When a later command uses the file, it is read again.
+
+**Databases.** Asking a database on another host is reading. A file, a dump or the output
+of a command that goes there is sending, also with `\copy` or `LOAD DATA LOCAL`.
 
 **Names count too.** Printing `~/.ssh/id_rsa` reads nothing. Handing it to a program that
 opens it does, so `ls ~/.ssh` passes and `ls ~/.ssh/* | xargs cat` does not.
@@ -149,9 +169,10 @@ opens it does, so `ls ~/.ssh` passes and `ls ~/.ssh/* | xargs cat` does not.
 **Loading is not showing.** A program may be given the variables in a file: `source .env`
 and `docker compose --env-file .env up` pass. So does what tells about such a file and
 shows no value, such as `grep -c DATABASE_URL .env` or `cut -d= -f1 .env`. What shows one
-is a question: `cat .env`, `set -x; source .env`, `env` or `echo $DATABASE_URL` after
-loading it, `docker compose config`, `docker inspect app`. Sending them anywhere you did
-not approve is refused.
+is a question, in a shell as in code: `cat .env`, `set -x; source .env`, `env` or
+`echo $DATABASE_URL` after loading it, `node -p process.env.API_KEY`,
+`docker compose config`, `docker inspect app`. A value that says nothing, such as `3000` or
+`development`, may be shown. Sending them anywhere you did not approve is refused.
 
 **Fetching by name.** Installers fetch whatever has the right name. When a passage with
 orders names a package, SENTINEL refuses it for npm, pip, uv, poetry, conda, cargo, gem,
@@ -397,7 +418,10 @@ What loosens a rule waits for `sentinel.py accept`.
   still checked, and if a call that would do harm is stopped, the wording is learned.
 - **It does not see text inside PDFs and images**, only what the agent does after
   reading them.
-- **It does not read PowerShell.** Every such command needs a yes.
+- **It does not know every language equally well.** Shell, Python, JavaScript, Ruby, Perl
+  and PHP are read closest. Of Go, Java, Kotlin, Swift, Rust, Lua, Elixir and others it
+  knows the usual calls that start, write, delete and send. It does not read PowerShell,
+  nor scripts of nushell, xonsh and elvish: each of them needs a yes.
 - **It does not replace judgment about content.** An agent talked into writing a
   subtle bug writes it with permitted calls.
 - **It does not see what you run yourself**, such as lines you start with `!` in

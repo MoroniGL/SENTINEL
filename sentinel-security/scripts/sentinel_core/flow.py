@@ -33,7 +33,7 @@ WORD = Pattern(r"(?:(?<!\.)%s|(?<=\.\.\.))%s(?![\w$])(?!\s*=(?![=>]))" % (_BEGIN
 SETS = Pattern(r"(?<!\.)%s(%s)(?:\s*:(?:[^=;,(){}\n]{1,60}+|[^=;(){}\n]{1,60}[\]>]\s*+))?\s*(?:[-+*/|&.:]|\|\||\?\?|<<)?=(?![=>~])"
                   r"|[\[{(]([\w\s,$:.]{1,300})[\]})]\s*=(?![=>~])"
                   r"|\bfor(?:each)?\b(?:([\w\s,$()\[\]{}@%%]{1,200}?)\s(?:in|of)\s|[\s\w]{1,20}\$(\w+)\s*\()"
-                  r"|(?<![^\n;])[ \t]*(\w+(?:[ \t]*,[ \t]*\*?\w+){1,20})[ \t]*:?=(?![=>~])" % (_BEGINS, _NAME))
+                  r"|(?<![^\n;{])[ \t]*(\w+(?:[ \t]*,[ \t]*\*?\w+){1,20})[ \t]*:?=(?![=>~])" % (_BEGINS, _NAME))
 TAKES = Pattern(r"\(([\w\s,$\[\]{}:=.]{1,200})\)\s*=>|(?<![\w$.])(%s)\s*=>|\bfunction\b[\s\w*]{0,80}\(([\w\s,$]{1,200})\)|\|([\w\s,()]{1,80})\|"
                    r"|\blambda\b([\w\s,*]{1,80}):|\bas\s+(\$?%s(?:\s*=>\s*\$%s)?)" % (_NAME, _NAME, _NAME))
 # …and what hands it each element of a list: ["a", "b"].forEach(x => …), %w[a b].each { |x| … }, foreach ($list as $x).
@@ -49,17 +49,19 @@ KEYWORDS = {"const", "let", "var", "my", "await", "async"}
 # `cfg.url` and `cfg["url"]` are a part of cfg; `r.text` and `data.strip()` are still all of it.
 PART = Pattern(r"\s*(?:(?:\??\.|->)(?!\w+\s*\(|(?:text|content|stdout|stderr|output|body)\b)[\w{]|\??\.get\s*\(|(?:\?\.)?\[)")
 # The argument of a call: a list, an option or a function; what joins two strings, and what leaves a string as it is.
-LISTED = Pattern(r"\s*(?:\*|\.{3})?(?:%w)?[\[(]|\{[^{}()\[\]]*\b(?:args|cmd|command)\s*:\s*\[")
-NAMED = Pattern(r"\s*(?:args|cmd|command|path|name|file|dst|mode)\s*=(?!=)\s*")
+LISTED = Pattern(r"\s*(?:(?:new\s+)?(?:\w+\s*)?\[\s*\]\s*(?:\w+\s*)?)?\{(?=\s*(?:\"[^\"\n]*\"|'[^'\n]*')\s*[,}])"                  # Go, Java, Lua: []string{"a", "b"}
+                 r"|\s*(?:(?:List|Set)\.of|Arrays\.asList|\w*[lL]istOf|arrayOf|Seq|List|Array)\s*\("
+                 r"|\s*(?:\*|\.{3})?(?:%w)?[\[(]|\{[^{}()\[\]]*\b(?:args|cmd|command)\s*(?::\s*\[|=\s*\{)")
+NAMED = Pattern(r"\s*(?:(?:args|cmd|command|path|name|file|dst|mode)\s*=(?!=)|(?:(?:at|to)(?:Path|File)?|fileURLWithPath)\s*:)\s*")
 NO_VALUE = Pattern(r"\{|\w+\s*(?:=(?!=)|:(?!:))|(?:async\s*)?(?:\w+|\([^()]{0,200}\))\s*=>|(?:function|lambda)\b")
-PLUS = Pattern(r"\+|(?<!&)&(?!&)|\.(?=\s*[$'\"])|(?<=\s)\.(?=\s)|\.concat(?=\s*\()")
+PLUS = Pattern(r"\+|(?<!&)&(?!&)|(?<!\.)\.\.(?!\.)|<>|(?<!\.)\.(?=\s*[$'\"])|(?<=\s)\.(?=\s)|\.concat(?=\s*\()")
 SAME = Pattern(r"(?:split|r?strip|trim|encode|decode|toString|shellsplit|chomp|freeze)\b")
 JOIN = Pattern(r"\.join\s*\(")
 INSIDE, AT_END = Pattern(r"\s*[({\[]"), Pattern(r"\s*\Z")
 DOTTED = Pattern(r"%?[\w.]*\Z")                                             # a.b, and the %w before a bracket
 PLACES = Pattern(r"\{[^{}]*\}|%[\w.]+")
 # What else gives a name a value: an import, and the brackets after `def x` or before a {, but not those of an `if`.
-ALSO = Pattern(r"\b(?:def|import)\b[^\n]{1,300}")
+ALSO = Pattern(r"\b(?:def|import)\b[^\n;]{1,300}")
 DEFINES = Pattern(r"\b(?:def|function|func|fun|fn|sub)\b[\w\s$*.]{0,60}\Z")
 BLOCK = Pattern(r"\)\s*(?::[^(){};\n]{1,100})?(?:\{|=>)")
 ASKING = Pattern(r"\b(?:if|elsif|unless|while|until|for|foreach|switch)\s*\Z")
@@ -76,7 +78,8 @@ TEXTS = Pattern(r"(?:str|String|(?:textwrap\.)?dedent|(?:shlex\.)?quote|URI(?:\.
                    r"|(?:new\s+)?(?:[\w.]{1,40}\.)?(?:URL|urljoin|Request))\s*\(")
 # What puts a path together: join("a", "b"), and in Python Path("a") / "b", or "a" + "/b".
 PATHS = Pattern(r"(?<![\w.])(?:(?:(?:os\.path|posixpath|path|File)\.|File::Spec->)(?:join|resolve|expanduser|expand_path|abspath|realpath|normpath"
-                   r"|normalize|catfile)|(?:pathlib\.)?(?:Pure)?(?:Posix)?Path|Pathname\.new|catfile|join|implode|expanduser)\s*\(")
+                   r"|normalize|catfile)|(?:pathlib\.)?(?:Pure)?(?:Posix)?Path|Pathname\.new|catfile|join|implode|expanduser"
+                   r"|filepath\.Join|Path\.of|Paths\.get|(?:new\s+)?File|URL(?=\(fileURLWithPath))\s*\(")
 _PIECE = r"\s*[frbu]{0,2}(?:'[^'\n\\]{0,200}'|\"[^\"\n\\]{0,200}\")"
 DIVIDED = Pattern(r"(?:/|\+(?=\s*[frbu]{0,2}['\"]/))%s(?:\s*[/+]%s)*" % (_PIECE, _PIECE))
 FOLDER = Pattern(r"(?:\bPath\([^()]*\)|\b[\w.]+(?:\(\))?|[)\]]|(['\"])[^'\"\n]*\1)\s*\Z")       # what stands before the first of these
@@ -87,7 +90,9 @@ MANY = 5000                                                                    #
 ENOUGH = 300_000                                                               # work that goes into code, about one for each character that is read
 KNOWN = {"sys.executable": "python3", "process.execPath": "node", "process.argv[0]": "node", "RbConfig.ruby": "ruby"}
 KNOWN |= dict.fromkeys(("Path.home()", "pathlib.Path.home()", "os.homedir()", "homedir()", "Dir.home", "os.environ['HOME']", "os.environ.get('HOME')",
-                        "os.getenv('HOME')", "process.env.HOME", "process.env['HOME']", "ENV['HOME']", "ENV.fetch('HOME')", "getenv('HOME')"), "~")
+                        "os.getenv('HOME')", "process.env.HOME", "vim.env.HOME", "process.env['HOME']", "ENV['HOME']", "ENV.fetch('HOME')", "getenv('HOME')",
+                        "os.Getenv('HOME')", "os.UserHomeDir()", "System.getenv('HOME')", "System.getProperty('user.home')", "NSHomeDirectory()",
+                        "System.get_env('HOME')", "System.user_home!()", "expand('~')", "expand('$HOME')", "vim.fn.expand('~')", "vim.fn.expand('$HOME')"), "~")
 KNOWN |= dict.fromkeys(("os.getcwd()", "process.cwd()", "Path.cwd()", "pathlib.Path.cwd()", "Dir.pwd"), ".")
 
 
@@ -135,7 +140,7 @@ def arguments(text, start, bracket=True):
                 return parts + [(begin, m.start())]
         elif depth:
             continue
-        elif t[0] == ",":
+        elif t[0] == "," or bracket and t == ";":              # Julia: rm("x"; recursive=true)
             parts.append((begin, m.start()))
             begin = m.start() + 1
         elif not bracket and (t == ";" or "\n" in t):
@@ -166,7 +171,8 @@ def split(pattern, text, begin, end):
 def values(given, depth=0, nth=0):
     """The strings of an argument, with … for what is only known when it runs: one for "x", several for ["x", y] and {args: ["x", y]},
     none for an option or a function. Of alternatives, as in `x or "y"`, the nth one of which something is known."""
-    given = NAMED.sub("", given.strip(), count=1)
+    named = NAMED.match(given)
+    given = given[named.end() if named else 0:].strip()
     if not given or NO_VALUE.match(given) and not (given[0] == "{" and LISTED.match(given)):
         return []
     either = split(EITHER, given, 0, len(given)) if EITHER.search(given) else ()
@@ -328,6 +334,8 @@ class Flow:
                 values = self.rows(begin, end, found) if each else self.several(begin, end, bool(listed))
                 if not re.search(r"\*|\.{3}", m.group(0)):       # [a, b] = [1, 2, 3] leaves the last one out
                     values = values[:len(names)]
+                if len(values) == 1 and m.group(0).endswith(":="):                            # x, err := f()
+                    names = names[:1]
             for name, given in zip(names, values) if len(names) == len(values) else ():
                 if given:
                     found.setdefault(name, []).extend(given)
@@ -517,12 +525,18 @@ class Flow:
         for at, label in found:                                # it grows on the way
             if len(found) > MANY:
                 break
-            i = bisect_left(sets, (at,)) - 1
-            if i >= 0 and self.statement(sets[i][0]) == self.statement(at) and not within(stops, sets[i][0], at):
+            begin = at
+            for _ in range(5):                                 # c = Client(headers={"x": key}) gives it to headers and to c
+                i = bisect_left(sets, (begin,)) - 1
+                if i < 0 or self.statement(sets[i][0]) != self.statement(at) or within(stops, sets[i][0], at):
+                    break
                 for name in sets[i][1]:
                     if (name, label) not in seen:
                         seen.add((name, label))
                         found += [(p, label) for p in self.words.get(name, ())]
+                begin = self.opening(sets[i][0])
+                if begin is None or self.text[begin] != "(" or self.closed.get(begin, at) <= at:
+                    break
         return found
 
 

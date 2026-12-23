@@ -17,21 +17,22 @@ import re
 import shlex
 import signal
 import sys
+import time
 
 from . import chat, control, detect, learn, records, seen, settings
 from .commands import LOOKS, looks
 from .common import Pattern, SentinelError, Timeout, cause, clean, digest, is_within, iso, parse_iso, read_text, strings_in, utcnow
 from .context import LEVEL, Context, gateways, nice_path, others_call, own_call, read_plainly, source_name
 from .decide import WRITE_TOOLS, decide
-from .files import COPIES, bucket_files, copied, opens, pattern_first
+from .files import opens, pattern_first
 from .floor import load
 from .learn import Learner
+from .origins import MANY, arrived, came_with, listing
 from .outline import outline, plain_name
 from .places import config_dir
 from .policy import Policy
 from .problems import advice, program_of
-from .programs import CURL_LONG, WGET_LONG
-from .shell import Reader, Unreadable, options, positional
+from .shell import Reader, Unreadable, positional
 from .store import MAX_JOURNAL_PER_SESSION, MAX_SERIOUS_PER_SESSION, Store
 from .tools import plain_line, set_for_later
 
@@ -43,6 +44,9 @@ OWN_WORDS = WRITE_TOOLS | {"TodoWrite", "TaskCreate", "TaskUpdate", "AskUserQues
                            "EnterPlanMode"}        # their results only repeat what the agent or the person said
 APPROVAL_HOURS = 24
 QUICK = 120                           # seconds: a failure that is tried again sooner than this says nothing new
+LATE = 600                            # seconds: so long something that runs in the background may take to bring its files
+CLOCK = 20_000_000                    # nanoseconds: so far the time that a disk writes down may be behind
+BEHIND = Pattern(r"(?<![&>|\\])&(?![&>\d])")
 WAITS = Pattern(r"\bsleep\s+[\d$]|\b(?:until|while)\b.{0,300}?\bdo\b|--(?:watch|wait|follow)\b|\bwatch\s|\btail\b.{0,99}?\s-\w{0,9}[fF]\b")
 # These ask whether something is ready: when they fail, that is the answer "not yet", and no failure.
 READY = Pattern(r"\bgh (?:pr checks|run (?:view|watch))\b|\bkubectl\b.{0,99}?\s(?:wait|rollout status)\b|\bsystemctl is-active\b|\bnc -\w{0,9}z"
@@ -191,6 +195,7 @@ class Gate:
             except OSError as exc:
                 trouble = exc                         # it can still be read, only nothing can be kept
             self.load()
+            self.look_again()
             d = self.judge()
             trouble = trouble or self.keep(d)
             if trouble and d.level == "pass" and not self.looks:
@@ -261,7 +266,7 @@ class Gate:
     def keep(self, d):
         """Learn from it, write it down, save. Returns what went wrong, if something did."""
         trouble, (level, reasons) = None, self.verdict(d)
-        for step in (lambda: self.count(level, reasons), lambda: self.learn_from(d), lambda: self.write_decision(d, level),
+        for step in (lambda: self.count(level, reasons), lambda: self.foresee(d, level), lambda: self.learn_from(d), lambda: self.write_decision(d, level),
                      lambda: self.for_later(level), self.tell_person, self.write_changes, self.save):
             try:
                 step()
@@ -336,6 +341,7 @@ class Gate:
                 s["yes"] += [y for y in asked["yes"] if y not in s["yes"]]
             if not failed:
                 told += self.confirmed(asked)
+        self.left_behind(failed)
         told += self.failure(error) if failed else self.success()
         if self.tool == "AskUserQuestion":
             chat.note_answers(s, self.args, self.p.get("tool_response"))
@@ -375,6 +381,46 @@ class Gate:
             "The person has a gateway for all projects besides" if self.policy.trusted else "This project has a gateway of its own besides",
             shlex.quote(folder + "/scripts/sentinel.py"))
 
+    # Where files came from, see origins. The calls that come later have to know.
+    def wrote(self, path, came):
+        known = self.session["wrote"]
+        known.pop(path, None)
+        if came == "agent" or came != came_with(os.path.dirname(path), known):            # else its folder says it already, as in a clone
+            known[path] = came
+
+    def foresee(self, d, level):
+        """What this call will leave behind, if it runs."""
+        files, folders = d.leaves
+        if level != "deny" and (files or folders):
+            watched = [(f, came) for f, came in folders.items() if os.path.isdir(f) or not os.path.lexists(f)][:20]
+            self.session["leaves"][self.use] = {"at": iso(utcnow()), "ns": time.time_ns() - CLOCK, "files": dict(list(files.items())[:MANY]), "folders": {
+                f: [came, None if marks is None else list(marks)] for f, came in watched for marks in [listing(f)]}}
+
+    def left_behind(self, failed):
+        """It ran. What a program in the background has not brought yet is looked for before each of the next calls."""
+        left, answer = self.session["leaves"].pop(self.use, None), self.p.get("tool_response")
+        if left is None:
+            return
+        for path, (came, folder) in left["files"].items():
+            if folder or not os.path.isdir(path) and (not failed or os.path.lexists(path)):
+                self.wrote(path, came)
+        self.brought_by(left)
+        if left["folders"] and (self.args.get("run_in_background") or isinstance(answer, dict) and answer.get("backgroundTaskId") or BEHIND.search(self.command)):
+            self.session["leaves"][self.use] = dict(left, files={}, at=iso(utcnow()), late=True)
+
+    def brought_by(self, left):
+        for folder, (came, before) in left["folders"].items():
+            for path in arrived(folder, before, left.get("ns", 0)) if os.path.isdir(folder) else ():
+                if not left.get("late") or self.session["wrote"].get(path) != "agent":
+                    self.wrote(path, came)
+
+    def look_again(self):
+        for use, left in list(self.session["leaves"].items()):
+            if left.get("late"):
+                self.brought_by(left)
+                if (utcnow() - parse_iso(left["at"])).total_seconds() > LATE:
+                    del self.session["leaves"][use]
+
     def failure(self, error):
         s = self.session
         if self.p.get("is_interrupt") or WAITS.search(self.command) or READY.search(self.command):
@@ -396,13 +442,9 @@ class Gate:
         if self.tool in WRITE_TOOLS:
             path = self.args.get("file_path") or self.args.get("notebook_path")
             if path:
-                s["wrote"][os.path.normpath(os.path.join(self.cwd, str(path)))] = "agent"
-        if not self.command:
-            return []
-        for path, origin in files_written(self.command, self.cwd, self.policy.user_home, s["wrote"]):
-            s["wrote"].pop(path, None)
-            s["wrote"][path] = origin
-        prog = program_of(self.command)
+                path = os.path.normpath(os.path.join(self.cwd, str(path)))
+                self.wrote(path, "agent" if self.tool == "Write" else came_with(path, s["wrote"]) or "agent")          # one changed line does not make it ours
+        prog = program_of(self.command) if self.command else ""
         if not prog:
             return []
         self.learner.worked(prog)
@@ -577,54 +619,6 @@ def adds_nothing(run):
 
 
 FETCHES = {"curl", "wget", "http", "https", "xh", "aria2c", "lynx", "w3m"}
-CLONE_TAKES = "bcoju"
-CLONE_LONG = ("branch", "config", "depth", "origin", "jobs", "upload-pack", "reference", "template", "separate-git-dir", "filter", "shallow-since",
-              "shallow-exclude", "server-option", "bundle-uri", "ref-format")
-
-
-def files_written(command, cwd, home, known):
-    """[(path, "agent" or "net:where")] for what a command left behind. `known`: the same for files that were there."""
-    try:
-        reader = Reader(cwd, home)
-        runs = reader.read(command)
-    except (Unreadable, RecursionError):
-        return []
-    out, known = [], dict(known)
-    for r in runs:
-        if r.remote:                                  # its files are in a container or on another machine
-            continue
-        targets, feeds = [(t.text, "agent") for t in r.writes], [r] + r.feeds()
-        url = next((detect.host_of(a.text) for x in feeds for a in x.args if "://" in a.text and x.prog in FETCHES), None)
-        if url:
-            targets = [(t, "net:" + url) for t, _ in targets]
-        words = positional(r.args)
-        if r.prog in ("curl", "wget"):
-            opts, words = options(r.args, *(("aABDeGiIloOPQRtTUwX", WGET_LONG) if r.prog == "wget" else ("AbcCdDeEFHKmoPQrTtuUwxXyYz", CURL_LONG)))
-            named = [v.text for n, v in opts if n in ("o", "output", "output-document") + (("O",) if r.prog == "wget" else ()) and v is not None]
-            if not named and (r.prog == "wget" or any(n in ("O", "remote-name", "remote-name-all") for n, _ in opts)):
-                named = [os.path.basename(re.split(r"[?#]", w.text)[0]) or "index.html" for w in words if "://" in w.text]
-            targets += [(t, "net:" + (url or "?")) for t in named]
-        elif r.prog == "tee":
-            targets += [(a.text, "net:" + url if url else "agent") for a in words]
-        elif r.prog == "git" and [w.text for w in words[:1]] == ["clone"]:
-            named = positional(r.args[r.args.index(words[0]) + 1:], CLONE_TAKES, CLONE_LONG)
-            url = named[0].text if named else ""
-            link = detect.link_key(url if "://" in url else "ssh://" + url.replace(":", "/", 1))
-            folder = named[1].text if len(named) > 1 else re.sub(r"\.git/?$", "", url.rstrip("/")).rsplit("/", 1)[-1].rsplit(":", 1)[-1]
-            targets.append((folder, "net:" + (link[5:] if link else detect.host_of(url) or "?")))
-        else:
-            targets += bucket_files(r, r.cwds[-1] or cwd)
-        left = [(os.path.normpath(os.path.join(folder, text)), origin) for text, origin in targets for folder in r.cwds
-                if text and folder and not text.startswith("/dev/")]
-        for source, target in copied(r) if r.prog in COPIES else ():
-            for folder in r.cwds:                     # a copy came from where the original did, and so did what a folder holds
-                old, new = (os.path.normpath(os.path.join(folder or "/", w.text)) for w in (source, target))
-                both = [new, os.path.join(new, os.path.basename(old))]
-                left += [(p + path[len(old):], came) for path, came in known.items() if path == old or path.startswith(old + "/")
-                         for p in ([b for b in both if os.path.isfile(b + path[len(old):])] or both)]
-        known.update(left)
-        out += left
-    return out[:50]
 
 
 # --------------------------------------------------------------------------
@@ -713,6 +707,15 @@ def timer(seconds):
         signal.setitimer(signal.ITIMER_REAL, seconds)
 
 
+def limit_memory(most=2 << 30):
+    """Input that is built to fill the memory ends in a question, as one that takes too long does. A Mac knows no such limit."""
+    with contextlib.suppress(ImportError, OSError, ValueError):
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+        if soft == resource.RLIM_INFINITY or soft > most:
+            resource.setrlimit(resource.RLIMIT_AS, (most, hard))
+
+
 def _alarm(*_):
     """Time is up: whatever is going on ends here, and what was found until now is the answer."""
     signal.signal(signal.SIGALRM, _give_up)
@@ -735,6 +738,8 @@ def main(stdin=None):
         except (ValueError, RecursionError) as exc:
             return not_json(raw, exc)
         event = payload.get("hook_event_name")
+        if stdin is None:
+            limit_memory()
         if hasattr(signal, "setitimer"):
             signal.signal(signal.SIGALRM, _alarm)
         timer(SECONDS)

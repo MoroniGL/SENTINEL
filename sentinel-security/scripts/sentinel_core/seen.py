@@ -138,7 +138,7 @@ def _in_use(session, found, text, strong, policy):
     so this is settled here (see "known" in _enter)."""
     keys = sorted((k for k, (level, _) in found.items() if level), key=lambda k: -found[k][0])[:60]
     words = {w for w in _names(text, strong) if not places.common_package(w)}
-    outside = {places.both_forms(p)[-1] for p, came in session["wrote"].items() if came != "agent"}
+    outside = {places.both_forms(p)[-1] for p, came in session["wrote"].items() if came != "agent" and p[:1] == "/"}
     used = project.in_use(keys + ["package:" + w for w in sorted(words)[:400]], policy.root, outside)
     loosely = {loose(w): w for w in words}
     used |= {"package:" + form for p in project.packages_of(policy.root, outside) if loose(p) in loosely for form in (p, loosely[loose(p)], loose(p), loose(p).replace("-", "_"))}
@@ -150,7 +150,8 @@ def _enter(session, found, n, text, learned, policy, used):
     a strong passage names again."""
     blocks, again, signed = {r["key"]: r["id"] for r in learned.active("block")}, set(), 0
     source = session["sources"][n] if n is not None else None
-    own = _of_project(source) and os.path.join(policy.root, source["v"][2:]) not in written(session)
+    file = os.path.join(policy.root, source["v"][2:]) if _of_project(source) else ""
+    own = bool(file) and not any(file == p or file.startswith(p + "/") for p in written(session))
     for key in used - found.keys():                  # a name below a marked host, or a package that a passage names without installing it
         session["seen"].setdefault(digest(key), {"s": n, "flag": 0, "n": session["n"]})["known"] = True
     for key, (level, at) in found.items():
@@ -190,8 +191,8 @@ def _of_project(source):
 
 
 def written(session):
-    """The files that this session wrote, wherever the text came from. That they name something proves nothing."""
-    return {places.both_forms(p)[-1] for p in session["wrote"]}
+    """The files and folders that this session wrote or fetched, wherever the text came from. That they name something proves nothing."""
+    return {places.both_forms(p)[-1] for p in session["wrote"] if p[:1] == "/"}
 
 
 # --------------------------------------------------------------------------

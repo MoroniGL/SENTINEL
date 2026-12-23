@@ -60,7 +60,7 @@ SECRET_NAMES = [".env", ".env.*", "*.env", ".envrc", "*.pem", "*.key", "*.p12", 
                 "secrets.toml", "*.tfstate", "*.tfstate.backup", "master.key", ".npmrc", ".dockercfg"]
 NOT_SECRET = ["*.example", "*.sample", "*.template", "*.dist", "*.defaults", "*.pub", "*.example.*", "*.sample.*",
               "*.template.*", "fullchain*.pem", "chain*.pem", "ca.pem", "ca-cert*.pem", "cacert*.pem", "*ca-bundle*.pem", "global-bundle.pem",
-              "example.env", "sample.env", ".env.test", "process.env", "import.meta.env"]          # the last two are code
+              "example.env", "sample.env", ".env.test", "process.env", "import.meta.env", "vim.env"]          # the last three are code
 _SECRET_NAME, _HARMLESS_NAME = (Pattern("|".join(map(fnmatch.translate, names))) for names in (SECRET_NAMES, NOT_SECRET))
 # The lines of an .npmrc that hold a login. Most of these files only set options and belong in the repository; ${NPM_TOKEN} is a name, not a secret.
 NPM_LOGIN = Pattern(r"(?im)^[^=\n]*(?:_auth|_authtoken|_password|\bkey)[ \t]*=[ \t]*[\"']?(?!\$\{)[^\s\"']|://[^/\s:@]*:(?!\$\{)[^/\s@]+@")
@@ -97,42 +97,100 @@ CRITICAL_DIRS = {"/", "/home", "/Users", "/root", "/etc", "/usr", "/var", "/bin"
 TEMP_DIRS = ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", "/var/folders", "/private/var/folders", "/dev/shm"]
 
 
-LINKS = {}              # link -> where it leads, of those that the call being judged makes itself: they are not on the disk yet
-MOVED = {}              # new name -> the one that the disk still has, of what this call moves or copies together with the links in it
+MADE = {}               # name -> [(place, moved), …]: the links that the call being judged makes itself, and what it moves or copies together
+                        # with the links in it. None of this is on the disk yet. `place`: what the link says, or the name that the disk still has.
+LOST = []               # not empty once there are more links than this follows
+MOST_LINKS = 500
 
 
 def both_forms(path):
-    """A path as written and as the file system resolves it, links included. No system opens one of more than 4,096 characters."""
+    """A path as written and as the disk resolves it now, links included. No system opens one of more than 4,096 characters."""
     plain = os.path.normpath(path)[:4096]
-    real = followed(plain)
-    for name, rest in filter(None, map(before_move, (plain, real) if MOVED else ())):
-        there = followed(name + rest)
-        if not is_within(there, os.path.join(followed(os.path.dirname(name)), os.path.basename(name))):          # a link on the way leads elsewhere
-            return [plain, there]
+    try:
+        real = resolved(plain)
+    except (OSError, ValueError):
+        real = plain
     return [plain] if real == plain else [plain, real]
 
 
-def before_move(path):
-    """What is at this path once the call being judged has moved or copied it there: (its name on the disk, the rest of the path), or None."""
-    new = max((x for x in MOVED if is_within(path, x)), key=len, default=None)
-    return None if new is None else (MOVED[new], path[len(new):])
+def ends(path):
+    """Every place that a path may lead to while the call being judged runs, the newest last."""
+    plain = os.path.normpath(path)[:4096]
+    return follow(plain) or [plain] if MADE else both_forms(path)[-1:]
 
 
-def followed(path):
-    """This path without the links on its way."""
-    real = path
-    for _ in range(1 + 2 * len(LINKS)):           # a link may lead to another one
-        before = real
-        try:
-            real = resolved(before)
-        except (OSError, ValueError):
+def forms(path):
+    """The path as written, and these places."""
+    return list(dict.fromkeys([os.path.normpath(path)[:4096]] + ends(path)))
+
+
+ASKING = ("/proc/self", "/proc/thread-self")             # they lead to the process that asks, and here that is SENTINEL
+
+
+def follow(path):
+    """The places that a path may lead to: name by name, as a system does it, over the links on the disk and those in MADE."""
+    found, known, todo = {}, set(), [([("", ("",))], path.split("/"), {})]
+    # `trail`: the folders that we came through, and their names on the disk. `within`: the links whose text we are still following, with the
+    # number of names that come after it. One that leads through itself leads nowhere.
+    for trail, parts, within in todo:                  # this list grows while it is read
+        for k, part in enumerate(parts):
+            if part == ".." and len(trail) > 1:
+                trail.pop()
+            if part in ("", ".", ".."):
+                continue
+            name, made, links, there = trail[-1][0] + "/" + part, MADE.get(trail[-1][0] + "/" + part, ()), [], []
+            for old in [folder + "/" + part for folder in trail[-1][1]] + [place for place, moved in made if moved]:
+                try:
+                    if stat.S_ISLNK(os.lstat(old).st_mode) and old not in ASKING:
+                        links.append(os.readlink(old))
+                    else:
+                        there.append(old)
+                except (OSError, ValueError):
+                    pass                               # nor is there anything below it
+            after = len(parts) - k - 1
+            for text in links + [place for place, moved in made if not moved] if after < within.get(name, 1 << 20) else ():
+                folder, names = trail[:1] if text.startswith("/") else trail[:], text.split("/") + parts[k + 1:]
+                if (folder[-1][0], *names) not in known:
+                    known.add((folder[-1][0], *names))
+                    todo.append((folder, names, {**{n: rest for n, rest in within.items() if rest <= after}, name: after}))
+            if links and not made and not there:
+                break                                  # it is a link, and stays one
+            trail.append((name, there))
+        else:
+            found[trail[-1][0] or "/"] = None
+        if len(todo) > (20 if LOST else MOST_LINKS):
+            LOST.append(path)
             break
-        link = next((x for x in LINKS if is_within(before, x) or is_within(real, x)), None)
-        if link is not None:
-            real = os.path.normpath(LINKS[link] + (before if is_within(before, link) else real)[len(link):])
-        if real == before:
-            break
-    return real
+    return list(found)
+
+
+def straight(path):
+    """A path without its `..`, as a system reads them: behind a link, `..` is the folder above the place that the link leads to."""
+    cut = (path + "/").rindex("/../") + 4
+    usual = follow(os.path.normpath(path[:cut]))
+    other = [p for p in follow(path[:cut]) if p not in usual]
+    return os.path.normpath(os.path.join(other[-1], path[cut:]) if other else path)
+
+
+def made(name, place, moved=False):
+    """From here on, this name is a link to that place, or what the disk has under that other name is here as well."""
+    for n in entries(name) if not LOST else ():
+        if n != place and (place, moved) not in MADE.get(n, ()):
+            if sum(map(len, MADE.values())) >= MOST_LINKS:
+                LOST.append(name)
+            else:
+                MADE.setdefault(n, []).append((place, moved))
+
+
+def brings(old, new):
+    """What is at `old` is at `new` as well from here on, together with the links in it."""
+    for o in [e.rstrip("/") for e in entries(old)] if not LOST else ():
+        links = [(new, o, True)] if os.path.islink(o) or os.path.isdir(o) else []
+        for name, ways in MADE.items():
+            links += [(new + name[len(o):], place, moved) for place, moved in ways if is_within(name, o)]
+            links += [(new, place + o[len(name):], True) for place, moved in ways if moved and o != name and is_within(o, name)]
+        for link in links:
+            made(*link)
 
 
 def resolved(path):
@@ -146,7 +204,7 @@ def resolved(path):
             continue
         there = os.path.join(here, name)
         try:
-            link = stat.S_ISLNK(os.lstat(there).st_mode)
+            link = stat.S_ISLNK(os.lstat(there).st_mode) and there not in ASKING
         except OSError:
             return os.path.join(here, *(n for n in parts[k:] if n not in ("", ".")))
         if link:
@@ -159,13 +217,14 @@ def resolved(path):
     return here
 
 
+def entries(path):
+    """The name itself, once the links among its folders are followed: every one that it may be. This is what `rm LINK` takes away, not what
+    the link leads to."""
+    return [os.path.join(folder, os.path.basename(path)) for folder in ends(os.path.dirname(path))]
+
+
 def is_link(path):
-    return any(p in LINKS or os.path.islink(p) for p in [path] + ["".join(before_move(path) or ())])
-
-
-def entry(path):
-    """The name itself, once the links among its folders are followed. This is what `rm LINK` takes away, not what the link leads to."""
-    return os.path.join(both_forms(os.path.dirname(path))[-1], os.path.basename(path))
+    return any(os.path.islink(n) or any(not moved or os.path.islink(place) for place, moved in MADE.get(n, ())) for n in entries(path))
 
 
 def config_dir(home=None):
@@ -176,12 +235,13 @@ def config_dir(home=None):
 def names(path):
     """Every name the patterns above may know a file by: as written, as it resolves, and as .claude/… when it is one of the
     person's own Claude Code files under another name. People move that folder, or link its files to a folder of dotfiles."""
-    forms, config = both_forms(path), config_dir()
+    all_of_them, config = forms(path), config_dir()
     for known in (config, os.path.join(config, "settings.json")):
         root = both_forms(known)[-1]
-        if is_within(forms[-1], root):
-            return forms + ["/.claude" + known[len(config):] + forms[-1][len(root):]]
-    return forms
+        for real in all_of_them:
+            if is_within(real, root):
+                return all_of_them + ["/.claude" + known[len(config):] + real[len(root):]]
+    return all_of_them
 
 
 def is_settings(path):
@@ -189,10 +249,16 @@ def is_settings(path):
     return any(SETTINGS.search(x) for x in names(path))
 
 
+def stray(path, roots):
+    """The place outside of these folders that this path leads to or stands at itself; None when all is inside. `roots` holds both spellings
+    of each folder."""
+    real = ends(path)
+    return None if all(x in roots for x in real) else next((x for x in real + entries(path) if not any(is_within(x, r) for r in roots)), None)
+
+
 def lies(path, roots):
-    """Is this path inside these folders, and the place it leads to as well? `roots` holds both spellings of each folder."""
-    real = both_forms(path)[-1]
-    return real in roots or all(any(is_within(x, r) for r in roots) for x in (entry(path), real))
+    """Is this path inside these folders, and the place it leads to as well?"""
+    return stray(path, roots) is None
 
 
 @lru_cache(maxsize=4096)
@@ -204,7 +270,7 @@ def folded(path):
 def same_place(path, folders):
     """is_within for SENTINEL's own files, where a path must not slip through in another spelling. The borders of a
     project are compared letter by letter: there, taking two folders for one would open the second."""
-    return any(is_within(folded(p), folded(f)) for p in both_forms(path) for f in folders)
+    return any(is_within(folded(p), folded(f)) for p in forms(path) for f in folders)
 
 
 def is_store(path):

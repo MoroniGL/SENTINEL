@@ -6,10 +6,11 @@ import glob
 import os
 import re
 
-from . import places
+from . import databases, places
 from .common import Pattern, clean, is_within, read_text
 from .context import nice_path
-from .programs import BETWEEN, LIBRARY_FROM_ENV, PRINTERS, PRIVILEGE, RUN_FROM_ENV, SCRIPT_FROM_ENV
+from .databases import DATABASES, deletes_data
+from .programs import BETWEEN, LIBRARY_FROM_ENV, OPTIONS_FROM_ENV, PRINTERS, PRIVILEGE, RUN_FROM_ENV, SCRIPT_FROM_ENV
 from .shell import ASSIGN, DECLARE, HOLE, NOWHERE, Arg, one_word, option_value, option_values, positional, told, whole_options
 
 # Users, kernel and mounts: these are an administrator's, also when the agent already runs as root.
@@ -22,15 +23,11 @@ DISKS = {name: Pattern(rx) for name, rx in {
     "parted": r"-[lsmaj]+|--(?:list|script|machine|json|align)\S*|print|unit|s|[kmgt]i?b|cyl|chs|align-check|free|devices|all|list|quit|help",
     "cfdisk": r"(?!)",
     "mkswap": r"(?!)", "blkdiscard": r"(?!)", "sg_format": r"(?!)", "sg_sanitize": r"(?!)"}.items()}
-DATABASES = {"psql", "mysql", "mariadb", "sqlite3", "mongosh", "mongo", "redis-cli", "duckdb", "sqlcmd", "clickhouse-client", "cockroach"}
 AGENTS = {"codex", "gemini", "aider", "cursor-agent", "opencode", "goose", "qwen", "crush", "copilot", "amp"}
 # Options of Claude Code that take a value.
 CLAUDE_VALUES = ("add-dir", "agent", "agents", "append-system-prompt", "debug-file", "effort", "fallback-model", "input-format", "max-budget-usd",
                  "mcp-config", "model", "name", "output-format", "permission-mode", "plugin-dir", "scope", "session-id", "setting-sources",
                  "settings", "system-prompt")
-DELETES_DATA = Pattern(r"(?i)\b(?:drop\s+(?:table|database|schema|collection|view|index|user|role)|truncate\s+\w|flushall|flushdb|"
-                          r"dropDatabase|(?:deleteMany|remove)\(\s*\{\s*\}|delete\s+from\s+[\w.\"`\[\]]+\s*(?:;|$|\"|')|"
-                          r"update\s+[\w.\"`]+\s+set\s+(?:(?!\bwhere\b)[^;])*(?:;|$))")
 
 
 def line_with(pattern):
@@ -89,19 +86,27 @@ LASTS = line_with(r"""
 SECRET_VARIABLE = Pattern(r"(?i)\w{0,80}(?:SECRET|TOKEN|PASSW(?:OR)?D|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIALS?)\w{0,80}")
 # …but not the address, the place or the name of a secret, nor how many words a model may write.
 NO_SECRET = Pattern(r"(?i)\w{1,80}_(?:URL|URI|NAME|PATH|FILE|DIR|ID|TTL|TYPE|LIMIT|COUNT|ENDPOINT|REGION|ARN|EXPIRY|EXPIRES\w{0,9}|LENGTH|VERSION)"
-                    r"|(?:\w{1,60}_)?(?:MAX|MIN|NUM|TOTAL|INPUT|OUTPUT|PROMPT|COMPLETION|CONTEXT)_(?:\w{1,30}_)?TOKENS?(?:_\w{1,30})?")
+                    r"|(?:\w{1,60}_)?(?:MAX|MIN|NUM|TOTAL|INPUT|OUTPUT|PROMPT|COMPLETION|CONTEXT)_(?:\w{1,30}_)?TOKENS?(?:_\w{1,30})?"
+                    r"|GOOGLE_APPLICATION_CREDENTIALS")
 # A line of a .env file, and a value in one that everybody may see.
 NAMED_VALUE = Pattern(r"\s*(?:#.*|(?:export\s+)?[A-Za-z_][\w.-]{0,80}\s*=.*)?")
 PLAIN_VALUE = Pattern(r"""(?i)\s*(["']?)(?:\d{1,5}|true|false|yes|no|on|off|null|none|dev(?:elopment)?|prod(?:uction)?|stag(?:e|ing)|test(?:ing)?|local|debug|info
     |warn(?:ing)?|error|(?:https?://)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d{1,5})?/?)?\1\s*(?:\#.*)?""", re.X)
 ENV_FILE = Pattern(r"(?i)\.env(?:\..+)?|.*\.env|\.envrc")
 SHOWN = Pattern(r"\$\{?([A-Za-z_]\w{0,80}|%s)" % HOLE)                # the hole: ${!x}, a variable whose name is in another one
+OF_THE_SHELL = set("""PIPESTATUS pipestatus RANDOM SRANDOM SECONDS LINENO BASHPID PPID UID EUID EPOCHSECONDS EPOCHREALTIME SHLVL FUNCNAME OSTYPE
+HOSTTYPE MACHTYPE BASH_VERSION ZSH_VERSION OPTIND PWD OLDPWD""".split())
+# Programs that say their own words again, like echo. $((API_TOKEN)) is no number, so the shell shows it in what it complains about.
+SAYS_AGAIN = {"basename", "dirname", "realpath", "readlink", "expr", "date", "seq", "yes", "figlet", "toilet", "banner", "cowsay", "cowthink"}
+COUNTED = Pattern(r"\$\(\([^()\n]{0,200}?\b(\w{0,60}(?:TOKEN|SECRET|PASSWORD|PASSWD|_KEY))\b")
 OF_JQ = Pattern(r"(?<![\w.$])(?:\$ENV|env)\.([A-Za-z_]\w{0,80})(?!\s*(?:\||[=!]=))")
 # echo "${X:-none}" prints X when there is one.
 OR_ELSE = Pattern(r"\b(?:echo|printf)\s[^;&|\n]{0,300}?\$\{([A-Za-z_]\w{0,80}):?[-=]")
 GIT_STARTS = Pattern(r"(?i)(?:core\.(?:sshcommand|hookspath|pager|editor|fsmonitor|gitproxy)|sequence\.editor|credential|protocol|url\."
                         r"|http\..*(?:proxy|sslverify)|http\.(?:proxy|sslverify)|alias\.|remote\..*(?:url|uploadpack|receivepack|proxy)|filter\."
-                        r"|diff\..*(?:command|textconv)|diff\.external|merge\..*driver|gpg\..*program|include(?:if)?\.|pager\.|browser\.|init\.templatedir)")
+                        r"|diff\..*(?:command|textconv)|diff\.external|merge\..*driver|gpg\..*program|include(?:if)?\.|pager\.|browser\.|init\.templatedir"
+                        r"|(?:diff|merge|gui)tool\..*cmd|interactive\.difffilter|(?:tar|trailer)\..*(?:command|cmd)|uploadpack\.packobjectshook|man\..*cmd"
+                        r"|sendemail\..*(?:cmd|smtpserver)|core\.(?:askpass|alternaterefscommand))")
 REGISTRIES = {"npm_config_registry", "pip_index_url", "pip_extra_index_url", "uv_index_url", "uv_default_index", "uv_index", "goproxy",
               "yarn_registry", "yarn_npm_registry_server", "bundle_mirror__https://rubygems__org/", "pip_find_links"}
 # What `claude mcp …` and `claude plugin …` do that lasts, besides adding.
@@ -121,6 +126,11 @@ def only_names(path, pattern=False):
     files = sorted(glob.glob(path))[:20] if pattern else [path]
     texts = [read_text(f) for f in files if ENV_FILE.fullmatch(os.path.basename(f))]
     return len(texts) == len(files) > 0 and all(t and all(map(NAMED_VALUE.fullmatch, t.splitlines())) for t in texts)
+
+
+def secret_name(name):
+    """Does a variable of this name hold a secret?"""
+    return bool(SECRET_VARIABLE.fullmatch(name) and not NO_SECRET.fullmatch(name))
 
 
 def may_hold(path, name):
@@ -168,6 +178,10 @@ class System:
                 t = t.strip().lstrip("|").lstrip("-").strip()
                 if t and not value.dynamic:
                     self.shell("%s %s" % ({"python": "python3"}.get(SCRIPT_FROM_ENV[name], "sh"), t) if name in SCRIPT_FROM_ENV else t, depth + 1)
+        elif name in OPTIONS_FROM_ENV and re.search(r"[\s/!=]", text):
+            for t in value.texts:
+                form = OPTIONS_FROM_ENV[name]
+                self.shell(form % (t.replace("'", "'\\''") if "'" in form else t), depth + 1)
         elif name in LIBRARY_FROM_ENV and text:
             self.ask_command("unreadable", "%s makes programs load code that SENTINEL cannot read (%s)" % (name, clean(text, 60)))
         elif name in ("NODE_OPTIONS", "RUBYOPT", "PERL5OPT", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"):
@@ -245,7 +259,7 @@ class System:
         files = {"user": places.config_dir(ctx.home) + "/settings.json", "project": ctx.project + "/.claude/settings.json",
                  "local": ctx.project + "/.claude/settings.local.json"}
         holds = {name for name, path in files.items() if path in self.guarded} or {"project" if is_within(ctx.guard[0], ctx.project) else "user"}
-        if reader and "user" not in holds and any(c is None or places.both_forms(c)[-1] != places.both_forms(ctx.project)[-1] for c in run.cwds or reader.cwds):
+        if reader and "user" not in holds and any(c is None or places.ends(c) != places.both_forms(ctx.project)[-1:] for c in run.cwds or reader.cwds):
             return True                                      # Claude Code reads a project's settings only in exactly that folder
         for value in option_values(run.args, "", "setting-sources"):
             if not holds & set(re.split(r"[,\s]+", value.text)):
@@ -285,6 +299,10 @@ class System:
             names = [name for w in words for name in OF_JQ.findall(w)]
         elif prog in ("echo", "printf"):
             names = SHOWN.findall(" ".join(t for a in run.args if a.dynamic for t in a.texts)) + OR_ELSE.findall(self.command or "")
+            names += COUNTED.findall(self.command or "")
+        elif prog in SAYS_AGAIN:                     # a path or a date in a variable is no secret, whatever file it comes from
+            said = "" if prog == "expr" and not re.search(r"\\\(|^\S+$", " ".join(words)) else " ".join(w for w in words if prog != "date" or w[0] == "+")
+            names = [name for name in SHOWN.findall(said) if secret_name(name)]
         else:                                        # <<'EOF' keeps a $NAME as it is
             names = SHOWN.findall(fed) if prog in PRINTERS and "$" in fed and not re.search(r"(?<!<)<<(?!<)-?\s*['\"\\]", self.command or "") else []
         if names and on_screen(run, reader):
@@ -292,9 +310,9 @@ class System:
 
     def shows_variables(self, names, what="This"):
         """Ask about the first of these variables whose value nobody should see: it is a secret by its name, or comes from a .env file."""
-        for name in dict.fromkeys(names):
+        for name in [n for n in dict.fromkeys(names) if n not in OF_THE_SHELL]:
             file = next((p for p in self.loaded if may_hold(p, name)), None)
-            if SECRET_VARIABLE.fullmatch(name) and not NO_SECRET.fullmatch(name):
+            if secret_name(name):
                 return self.ask_command("env-dump", "%s prints %s, a secret by its name" % (what, clean(name, 60)),
                                         'To see whether it is set: [ -n "$%s" ] && echo set' % clean(name, 60))
             if file:
@@ -327,15 +345,22 @@ class System:
         if prog in ("pkill", "killall", "kill") and "sentinel" in " ".join([line] + [" ".join(r.words()) for r in run.subs]):
             self.add("deny", "self-tamper", "This stops SENTINEL's own program")
         if prog in DATABASES:
-            self.changes_data(" ".join(t for a in run.args for t in a.texts) + " " + (run.stdin or "") + " " + " ".join(
-                " ".join(r.words()) for r in run.feeds() if r.prog in ("echo", "printf")))
+            texts = databases.told(run)[:-1]
+            self.changes_data(texts + ["\n".join(texts)], prog)
+            self.changes_data([run.stdin or ""] + [" ".join(r.words()) for r in run.feeds() if r.prog in ("echo", "printf")], prog, run, reader)
         if prog in ("dropdb", "mysqladmin") and (prog == "dropdb" or "drop" in words):
             self.ask_command("data-loss", "This deletes a database")
         self.serves_files(run, prog, reader)
 
-    def changes_data(self, sql):
-        if DELETES_DATA.search(sql):
+    def changes_data(self, texts, prog, run=None, reader=None):
+        """`run`: the client that gets these texts as a script. One for a database on this machine may drop a table and create it again."""
+        if any(deletes_data(t, prog, run is not None and databases.is_here(run, self.environment_of(run, reader))) for t in texts):
             self.ask_command("data-loss", "This deletes data from a database")
+
+    def environment_of(self, run, reader):
+        """What a variable may hold in the environment of this program: a function that gives the texts."""
+        reader = reader or self.reader
+        return lambda name: run.env[name].texts if name in run.env else reader.env.get(name, []) if reader else []
 
     def serves_files(self, run, prog, reader):
         """A web server for a folder hands out whatever is in it."""

@@ -11,25 +11,26 @@ import os
 import re
 import shlex
 from itertools import islice
-from types import SimpleNamespace
 
 from . import places
 from .common import Pattern, is_within
+from .edits import own_change
 from .flow import CALL, EITHER, ENOUGH, FILLED, LISTED, NAMED, SAME, STRING, Flow, arguments, split, string_at, values, within
 from .sending import ALL_VARIABLES, DECODED, FETCHED, NET, OPENING, Sending
-from .programs import program
+from .programs import PYTHONS, VI, program
 from .shell import HOLE, SHELLS, Arg
+from .system import secret_name
 
 LONGEST = 4096               # characters in the name of a file; no system opens one that is longer
-NO_QUOTES = SHELLS | {"vim", "vi", "nvim", "ed", "expect", "tclsh", "emacs"}      # where a file name needs no quotes
+NO_QUOTES = SHELLS | VI | {"expect", "tclsh", "wish", "emacs"}      # where a file name needs no quotes
 JAVASCRIPT = {"node", "nodejs", "bun", "deno", "tsx", "ts-node"}
-PYTHON = {"python", "pypy", "ipython"}
-BRACKETS = JAVASCRIPT | PYTHON | {"Rscript", "R", "octave"}                                      # where a call always has brackets
+PYTHON = PYTHONS - {"py"}
+BRACKETS = JAVASCRIPT | PYTHON | {"Rscript", "R", "octave", "octave-cli"}                                      # where a call always has brackets
 NO_OPENING = Pattern(r"[ \t]+(?=[\w\"'`$@%:&\[{<-])|(?=[\"'])")
 DEFINED = Pattern(r"\b(?:def|function|sub|func|fun|fn)\s+$")
 # File names. One without a folder counts only in quotes: `item.key` and `process.env` are fields.
 PATH = Pattern(r"(?:(?<![\w.@%+~$-])[\w.@%+~-]*)?(?:/[\w.@%+~-]+)+/?|(?<![\w.)\]}?-])\.[A-Za-z][\w.-]+(?![\w.-]|\s*\()")
-_NAME = (r"(?:(?<![\w/-])(?!process\.env\b|meta\.env\b)[\w-]+\.(?i:pem|key|p12|pfx|env|jks|keystore|kdbx|tfstate)\b"
+_NAME = (r"(?:(?<![\w/-])(?!(?:process|meta|vim)\.env\b)[\w-]+\.(?i:pem|key|p12|pfx|env|jks|keystore|kdbx|tfstate)\b"
          r"|(?<![\w/])(?:id_(?:rsa|ed25519|ecdsa|dsa)|credentials\.json)\b)")
 NAME = Pattern(_NAME)
 QUOTED = Pattern(r"(?<=['\"`])%s(?=['\"`])" % _NAME)
@@ -39,7 +40,7 @@ WRITES = Pattern(r"\b(?:write\w*|append\w*|dump|save|rename|replace|copy\w*|move
 _WHOLE = r"(?!\s*(?:\??\.|\[))"
 ENVIRONMENT = Pattern(
     r"%ENV\b|\$_ENV\b(?!\s*\[)|\b(?:process(?:\??\.env\b|\[['\"`]env['\"`]\])" + _WHOLE + r"|Bun\.env\b" + _WHOLE +
-    r"|Deno\.env\.toObject\b|get_?env\(\s*\)|(?<!\bin )os\.environb?\b(?=\s*(?:[,)}\]|;\n]|$))|os\.environb?\.(?:copy|items|values)\b"
+    r"|Deno\.env\.toObject\b|get_?env\(\s*\)|os\.Environ\(\s*\)|env::vars(?:_os)?\(\s*\)|(?<!\bin )os\.environb?\b(?=\s*(?:[,)}\]|;\n]|$))|os\.environb?\.(?:copy|items|values)\b"
     r"|ENV\.(?:to_h|to_a|inspect|map|each\w*|select)\b|(?<![$%.])ENV\b(?=\s*(?:[),;\n]|$)))")
 ENV_NAMES = Pattern(r"\{[^{}]{0,200}\benv\b(?:\s*(?::|\bas\b)\s*(\w+))?[^{}]{0,200}\}\s*"
                        r"(?:=\s*(?:process\b(?!\s*\.)|require\(\s*['\"](?:node:)?process['\"]\s*\))|from\s*['\"](?:node:)?process['\"])"
@@ -48,22 +49,32 @@ ENV_NAMES = Pattern(r"\{[^{}]{0,200}\benv\b(?:\s*(?::|\bas\b)\s*(\w+))?[^{}]{0,2
 ENV_LISTED = Pattern(r"\b(?:Object\.keys|len|list|sorted|set)\(\s*(?:process\.env|os\.environ)\s*\)|\bkeys\s+%ENV\b"
                         r"|\bfor\b[^\n]{0,100}\bin\s+(?:os\.environ|process\.env)\b(?!\.)")
 ENV_EACH = Pattern(ENVIRONMENT.pattern + r"|\b(?:os\.environ|process\.env)\[\s*[A-Za-z_]\w*\s*\]|\$ENV\{\s*\$")
-PRINTS = Pattern(r"\b(?:console|log\w*)\.\w+|(?<![\w.$])(?:pprint\.)?(?:print\w*|pprint|puts|pp|echo|say|var_dump|var_export)\b"
-                    r"|\bp\b(?=\s*\(?ENV\b)|\bstdout\.(?:write|puts|print)\b", re.I)
+PRINTS = Pattern(r"\b(?:console|log\w*)\.\w+|(?<![\w.$])(?:pprint\.)?(?:e?print(?:ln)?!|(?:print\w*|pprint|puts|pp|echo|say|var_dump|var_export)\b)"
+                    r"|\bp\b(?=\s*\(?ENV\b)|\bstdout\.(?:write|puts|print)\b"
+                    r"|\bfmt\.F?print\w*|\bSystem\.(?:out|err)\.print\w*|\bIO\.(?:puts|inspect|write)\b", re.I)
 # One environment variable by its name…
 ONE_VARIABLE = Pattern(
-    r"""(?:\bprocess\??\.env(?:\??\.|\[\s*['"`])|\bmeta\.env\.|\bos\.environb?(?:\.get\(\s*|\[\s*)[rub]?['"]|\b[gG]etenv\(\s*["'`]"""
+    r"""(?:\b(?:process\??|vim)\.env(?:\??\.|\[\s*['"`])|\bmeta\.env\.|\bos\.environb?(?:\.get\(\s*|\[\s*)[rub]?['"]|\b[gG]etenv\(\s*["'`]"""
     r"""|(?<![\w$])ENV(?:\.fetch\(\s*|\[\s*)['"]|\$ENV\{\s*['"]?|\$_(?:ENV|SERVER)\[\s*['"]|\bENVIRON\[\s*["']|\$ENV\.|(?<![\w.$])env\."""
-    r"""|\bDeno\.env\.get\(\s*["'`]|\bBun\.env\.)([A-Za-z_]\w{0,80})(?:["'`]\s*(?:,[^()\n]{0,60})?)?[\])}]?""")
+    r"""|\bDeno\.env\.get\(\s*["'`]|\b(?:LookupEnv|get_env|fetch_env!?|env::var(?:_os)?)\(\s*["']|\bBun\.env\.)([A-Za-z_]\w{0,80})(?:["'`]\s*(?:,[^()\n]{0,60})?)?[\])}]?""")
 # …of which only a part is shown, how long it is, or whether there is one.
-TESTS_IT = Pattern(r"(?:!|\b(?:bool|len|Boolean|isset|empty|strlen|length|defined|exists|typeof|type|sha\w{0,20}|md5\w{0,20}|hash\w{0,20})\s*\(?\s*|\b(?:if|unless)[\s(]+)\Z")
+TESTS_IT = Pattern(r"(?:!|\b(?:bool|len|Boolean|isset|empty|strlen|length|defined|exists|typeof|type|sha\w{0,20}|md5\w{0,20}|hash\w{0,20})\s*\(?\s*|\b(?:if|unless)[\s(]+)(?:\w+\.)?\Z")
 TESTED = Pattern(r"\s*\)?\s*(?:\?(?![?.])|\??\.(?:(?:length|size|starts\w+|slice|substr\w*|includes)\b|(?:empty|nil|present|blank)\?)|[=!]==?|=(?!=)"
                     r"|(?:is|and|not|in)\b|&&|\[)")
+# What a call gives back is something else than what it was given, unless it only writes the same text in another way.
+_OTHER = (r"(?<![\w$])(?!(?:str|repr|format|dumps|stringify|String|Buffer|from|encode|decode|b64encode|btoa|toString|strip|trim|lower|upper|to\w{2}erCase"
+          r"|replace|join|concat|list|dict|tuple|set|sorted|reversed|bytes|bytearray|quote\w*|urlencode|hexlify|escape|encodeURI(?:Component)?|sprintf|inspect|to_s"
+          r"|Array|Map|Object|assign|entries|Path\w*|URL\w*|URI|Headers|StringIO|BytesIO|SimpleNamespace|require%s)\s*\()[A-Za-z_$][\w$]*\s*\(")
+GIVES_OTHER = Pattern(_OTHER % "")
+# The client that is made with a key sends it along with every request.
+SENDS_OTHER = Pattern(_OTHER % r"|(?:Async)?Client(?:Session)?|Session|create|extend")
+OF_THE_ANSWER = Pattern(r"[\s)]*(?:\??\.\s*[A-Za-z_]|\[\s*[\"'\w])")
 # --- functions that start a program. In JavaScript, `pattern.exec(text)` is a regular expression at work.
-STARTS = Pattern(r"(?<!-)\b(?:os\.system|system2?|sh|popen\w*|Popen|subprocess\.\w+|create_subprocess_\w+|run(?:-program)?|call|check_output|check_call"
+STARTS = Pattern(r"(?<!-)\b(?:os\.system|system(?:2|list)?|job_?start|term(?:_start|open)|sh|popen\w*|Popen|ProcessBuilder|syscall\.Exec|subprocess\.\w+"
+                    r"|create_subprocess_\w+|run(?:-program)?|call|check_output|check_call"
                     r"|exec(?!ut(?:e|or)(?:many|script|_?sql|_?query)?\b)\w*|os\.execute|pcntl_exec|spawn\w*|shell_exec|passthru|proc_open|shell(?!-)|os:cmd|Sys\.command|callCommand|spawnCommand|execShellCmd"
                     r"|getoutput|getstatusoutput|capture(?:2e?|3|x)?|Command(?:Context|::new)?|System\.cmd|syscall|posix_spawn\w*|doShellScript|doScript"
-                    r"|shell-command(?:-to-string)?)\b")
+                    r"|shell-command(?:-to-string)?|e?syscmd)\b")
 # (sh "rm" "-rf" "x") names the program and each of its words for itself.
 LISPS = {"clojure", "clj", "bb", "guile", "racket", "sbcl", "emacs"}
 LISP_CALL = Pattern(r"""\((?:[\w.-]{1,60}[/:]{1,2})?(?:sh|shell|system\*?|process|call-process|start-process|run-program)\s+'?\(?(?:list\s+)?((?:"(?:[^"\\]|\\.){0,300}"\s*(?:nil\s+)*){2,40})""")
@@ -89,7 +100,10 @@ HOLDS = Pattern(r"\s*(?:(['\"])(?P<before>[^'\"]*)\1\.join\(\s*)?[$@]?(?P<name>[
                    r"(?:\)|\.%s\([^()]*\)|\.join\(\s*(?:(['\"])(?P<after>[^'\"]*)\4)?\s*\))?\s*" % SAME.pattern)
 COMMA = Pattern(",")
 APART = Pattern(r"[;&|]|\\n")                                  # " && ".join(cmds): each of them is a command
-TEMPORARY = Pattern(r"\s*(?:await\s+)?(?:[\w.]+\.)?(?:mkdtemp(?:Sync)?|mktmpdir)\b\s*(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*)?")
+TEMPORARY = Pattern(r"\s*(?:await\s+)?(?:[\w.]+\.)?(?:mkdtemp(?:Sync)?|mktmpdir|MkdirTemp|TempDir|createTempDir(?:ectory)?|makeTempDir(?:Sync)?|mktempdir)\b"
+                       r"\s*(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*)?(?:\.to(?:File|String)\(\)\s*)?")
+# What adds more words to such a command: Command::new("rm").arg("-rf"), new ProcessBuilder().command("rm", "-rf").
+MORE_WORDS = Pattern(r"\s*\.\s*(?:args?|command)\s*\(")
 # The program of a command that the code puts together. From an unknown bin folder its name is enough. Nearly every script has one
 # in a name, or [sys.executable, script], so this is not asked about, but what follows it is a command as well when it is `sudo`.
 TOOL = Pattern(r"(\A\s*|[;&|\n(][ \t]*)('?)%s[^\s'%s;&|]*\bbin/(?=[\w.])" % (HOLE, HOLE))
@@ -107,22 +121,27 @@ SINK = Pattern(EVALS.pattern + r"|\b(?:vm\.\w*[rR]unIn\w+|pickle\.loads?|marshal
                                   r"|execSync|execFileSync|spawnSync|spawn|shell_exec|passthru|system|popen|Popen)\b")
 HANDED = Pattern(r"\.then\(\s*(?:eval|exec|Function)\s*\)|\bmap\(\s*(?:eval|exec)\b")
 # --- what it deletes and writes. The path is the first or the second argument.
-DELETE_TREE = Pattern(r"\b(?:rmtree|rmSync|removeSync|emptyDir(?:Sync)?|rm_rf|rm_r|remove_entry_secure|remove_tree|rimraf"
+DELETE_TREE = Pattern(r"\b(?:rmtree|rmSync|removeSync|emptyDir(?:Sync)?|rm_rf!(?=\()|rm_rf|rm_r|remove_entry_secure|remove_tree|rimraf"
+                         r"|RemoveAll|removeItem(?=\(\s*at)|(?:delete|clean)Directory|delete(?=\([^\n]{1,300}?,\s*['\"]rf['\"]\s*\))"
                          r"|removedirs|remove_dir|delete-directory(?:-tree)?|(?:fs|promises)\.rm(?:dir)?|rmdirSync"
-                         r"|Deno\.remove(?:Sync)?)\b|\brm\b(?=\((?:[^()]*\brecursive\b|\s*['\"]-\w*[rR]))")
-DELETE_ONE = Pattern(r"\b(?:os\.(?:remove|unlink)|unlinkSync|fs\.unlink|File\.(?:delete|unlink)|FileUtils\.rm|unlink)\b")
-OPENS = Pattern(r"\b(?:f?open(?:Sync)?|(?:File|IO)\.new)\b")
+                         r"|Deno\.remove(?:Sync)?)(?:\b|(?<=!))|\brm\b(?=\((?:[^()]*\brecursive\b|\s*['\"]-\w*[rR]))")
+DELETE_ONE = Pattern(r"\b(?:os\.(?:remove|unlink|Remove)|Files\.delete(?:IfExists)?|unlinkSync|fs\.unlink|File\.(?:delete|unlink)|FileUtils\.rm|unlink)\b")
+OPENS = Pattern(r"\b(?:f?open(?:Sync)?|os\.OpenFile|(?:File|IO)\.new)\b")
 MODE = Pattern(r"[rbtU]*[wax][rbtx+]*(?::.*)?|r[bt]?\+[bt]?")
 FLAGS = Pattern(r"\bO_(?:WRONLY|RDWR|CREAT|APPEND|TRUNC)\b")                                                # os.open("x", os.O_WRONLY)
 REDIRECTED = Pattern(r"\s*\+?>{1,2}(?::\S+)?\s*(.*)", re.S)                  # perl: open(F, ">x") and open(F, ">", "x")
-WRITE_FIRST = Pattern(r"\b(?:(?:writeFile|appendFile|createWriteStream|outputFile|writeJson|truncate)\w*|(?:File|IO)\.(?:bin)?write"
-                         r"|file_put_contents|Deno\.writeTextFile\w*|Bun\.write|extractall)\b")
+WRITE_FIRST = Pattern(r"\b(?:(?:writeFile|appendFile|createWriteStream|outputFile|writeJson|truncate)\w*|(?:File|IO)\.(?:bin)?write(?:!(?=\())?"
+                         r"|(?:os|ioutil)\.WriteFile|os\.Create|Files\.(?:write\w*|newBufferedWriter)|FileWriter|FileOutputStream|PrintWriter|createFile|write(?=\(\s*toFile)"
+                         r"|file_put_contents|Deno\.writeTextFile\w*|Bun\.write|extractall)(?:\b|(?<=!))")
 WRITE_SECOND = Pattern(r"\b(?:shutil\.(?:copy\w*|move)|os\.(?:rename|replace)|(?:copyFile|rename|cp)(?:Sync)?"
-                          r"|unpack_archive|urlretrieve|FileUtils\.(?:cp|mv|install)\w*)\b")
+                          r"|unpack_archive|urlretrieve|writefile|FileUtils\.(?:cp|mv|install)\w*)\b")
 LINKED = Pattern(r"\b(?:os\.(?:sym)?link|symlink(?:Sync)?|FileUtils\.ln\w*)\b")
 RELOCATES = Pattern(r"\b(?:shutil\.(?:move|copytree)|os\.(?:rename|replace)|(?:rename|cp)(?:Sync)?|FileUtils\.(?:mv|cp_r))\b")
 UNLINKS = Pattern(r"\.(?:unlink|rmdir)\s*\(")
-TOUCHES = Pattern(r"\.(?:write_(?:text|bytes)\s*\(|touch\s*\(|open\s*\(\s*(?:mode\s*=\s*)?['\"][rb]*[wax+])")
+DELETES_ALL = Pattern(r"\.deleteRecursively\s*\(")
+LONG_TEXT = Pattern(r"\[(=*)\[")                    # [[text]] and [=[text]=] in Lua
+VIM_HOME = Pattern(r"(?<=[\[(,=.\s])\$HOME\b(?=\s*(?:[\]),.|]|$))", re.M)
+TOUCHES = Pattern(r"\.(?:(?:write|append)(?:_?[tT]ext|_?[bB]ytes)\s*\(|createNewFile\s*\(|touch\s*\(|open\s*\(\s*(?:mode\s*=\s*)?['\"][rb]*[wax+])")
 AWK_PRINTS, AWK_WRITES = Pattern(r"\bprintf?\b"), Pattern(r">{1,2}\s*" + _DOUBLE, re.S)
 
 
@@ -131,6 +150,21 @@ OWN_NAME = Pattern(r"(?<![\w.{$])(?:__file__|__filename|import\.meta\.filename|(
 OWN_FOLDER = Pattern(r"(?<![\w.{$])(?:__dirname|import\.meta\.dirname)\b(?!\s*=(?!=))")
 ABOVE = Pattern(r"(?<![\w.])(?:(?:os\.)?path\.)?(dirname|abspath|realpath)\(\s*(\"[^\"\n]*\")\s*\)"
                 r"|(?<![\w.])(?:pathlib\.)?Path\(\s*(\"[^\"\n]*\")\s*\)(?:\.(?:resolve|absolute)\(\))?\.parent(?:s\[(\d)\]|\b)")
+
+
+def long_texts(text):
+    """The same code with "text" for each [[text]] of Lua."""
+    kept, last, none = [], 0, set()
+    for m in LONG_TEXT.finditer(text):
+        end = "]%s]" % m.group(1)
+        if m.start() >= last and end not in none:
+            to = text.find(end, m.end())
+            if to < 0:
+                none.add(end)
+            else:
+                kept += [text[last:m.start()], json.dumps(text[m.end():to])]
+                last = to + len(end)
+    return "".join(kept) + text[last:]
 
 
 def at_its_place(text, path):
@@ -157,6 +191,8 @@ class Inline(Sending):
         if self.too_much(text, depth):
             return
         text = at_its_place(text, file) if file else text
+        if language in VI or language.startswith("lua"):
+            text = VIM_HOME.sub('"~"', long_texts(text))
         renamed = {m.group(2) or m.group(3): m.group(1) or m.group(4) for m in RENAMED.finditer(text)}
         if renamed:
             text = CALL.sub(lambda m: renamed.get(m.group(1), m.group(1)) + "(", text)
@@ -165,7 +201,7 @@ class Inline(Sending):
         flow = Flow(text)
         self.names_files(flow, language)
         self.makes_links(flow, language)
-        self.connects(flow, language, self.all_variables(text, language))
+        self.connects(flow, language, self.all_variables(text, language), self.secret_variables(flow))
         self.one_variable(text, language)
         self.runs_hidden_text(flow, language, fed)
         fetches = HIDDEN.search(text)                # then what it writes comes first: to run that would run something nobody has read
@@ -240,7 +276,7 @@ class Inline(Sending):
     def all_variables(self, text, language):
         """The places where the code uses every environment variable at once. A program that it starts may have them. Printing them is
         judged like `env`; connects() sees to what is sent."""
-        if not re.search("env|ENV", text):
+        if not re.search("env|ENV|Env", text):
             return []
         names = {next(filter(None, m.groups()), "environ" if "environ" in m.group(0) else "env") for m in ENV_NAMES.finditer(text)}
         listed = ENV_LISTED.search(text)
@@ -255,17 +291,33 @@ class Inline(Sending):
                              "Ask for the one variable that is needed, or list only the names.")
         return found
 
+    def secret_variables(self, flow):
+        """The places where the code uses a variable that is a secret by its name, or a name that holds it."""
+        text = flow.text
+        found = [(m.start(), "") for m in islice(ONE_VARIABLE.finditer(text), 40) if secret_name(m.group(1)) and not TESTED.match(text, m.end())
+                 and not TESTS_IT.search(text, max(0, m.start() - 40), m.start())] if re.search("env|ENV", text) else []
+        return sorted(at for at, _ in flow.trace(found, SENDS_OTHER)) if found else []
+
     def one_variable(self, text, language):
         """Variables that the code prints by their name: `echo $API_KEY` in another language."""
         found = list(islice(ONE_VARIABLE.finditer(text), 40)) if re.search("env|ENV", text) else []
         shows = [(begin, end) for _, parts in self.calls(PRINTS, text, language) for begin, end in (parts[0][:1] + parts[-1][1:],)] if found else []
+        flow = Flow(text) if shows else None
+        others = {m.end() - 1 for m in GIVES_OTHER.finditer(text)} if shows else ()
+
+        def answered(at, begin, last):               # print(Client(KEY).models.list()) shows an answer, not the key
+            around = flow.opening(at)
+            while around is not None and around >= begin:
+                if around in others and around in flow.closed and OF_THE_ANSWER.match(text[:last], flow.closed[around] + 1):
+                    return True
+                around = flow.opening(around)
+            return False
         for name in dict.fromkeys(m.group(1) for m in found):
             ends = {m.start(): m.end() for m in found if m.group(1) == name}
-            uses = Flow(text).uses(SimpleNamespace(finditer=lambda _, ends=ends: [m for m in found if m.start() in ends]))
-            for at in uses:
+            for at, _ in flow.trace([(at, name) for at in ends], GIVES_OTHER) if flow else [(at, name) for at in ends]:            # client = Client(key), and print(client.answer())
                 end = ends.get(at) or at + len(re.match(r"\w*", text[at:at + 99]).group())
                 alone = at in ends and re.fullmatch(r"\s*(?:[\w.]+\(\s*)*", text[:at]) and language in JAVASCRIPT                 # node -p process.env.X
-                if (alone or any(begin <= at < last for begin, last in shows)) and not TESTS_IT.search(text, max(0, at - 40), at) and not TESTED.match(text, end):
+                if (alone or any(begin <= at < last and not answered(at, begin, last) for begin, last in shows)) and not TESTS_IT.search(text, max(0, at - 40), at) and not TESTED.match(text, end):
                     self.shows_variables([name], "This code")
                     break
 
@@ -294,6 +346,10 @@ class Inline(Sending):
         """The shell commands that a piece of code would start."""
         text, seen = flow.text, set()
         for m, parts in self.calls(STARTS, text, language):
+            more = MORE_WORDS.match(text, parts[-1][1] + 1)
+            while more:
+                parts = [part for part in parts if text[slice(*part)].strip()] + self.arguments(text, more.end())
+                more = MORE_WORDS.match(text, parts[-1][1] + 1)
             before, call = text[max(0, m.start() - 3):m.start()], (m.group(0), text[parts[0][0]:parts[-1][1]])
             if m.group(0) == "exec" and before.endswith(".") or m.group(0) == "call" and language not in PYTHON | {""} or call in seen:
                 continue                                              # pattern.exec("text"), database.exec("select …"), f.call(this)
@@ -394,6 +450,8 @@ class Inline(Sending):
                     self.removal(Arg(value, HOLE in value, "*" in value), True, here)
                 else:
                     self.add("ask", "destroy", "This code deletes a folder that is only known when it runs")
+        for value in self.pathlib(flow, DELETES_ALL):
+            self.removal(Arg(value, HOLE in value, "*" in value), True, here)
         single = [v for _, parts in self.calls(DELETE_ONE, text, language) for v in self.texts(flow, *first(text, parts))]
         for value in single + list(self.pathlib(flow, UNLINKS)):
             self.removal(Arg(value, HOLE in value, "*" in value), "*" in value, here)
@@ -411,7 +469,12 @@ class Inline(Sending):
             if path.strip(HOLE + " ") and "://" not in path and not path.startswith("&") and not self.device(path):
                 for p in self.meant(path.strip()):
                     self.write_path(p)
+                    new, sure = own_change(flow.text, path.strip())
+                    self.edits[p] = self.edits.get(p, []) + new
+                    if sure and p not in self.drafts:
+                        self.made_from[p] = {p}
                     self.drafts.setdefault(p, None)
+                    self.by_code.add(p)
 
     def makes_links(self, flow, language):
         """os.symlink("/", "x"): what goes through x later in the same command reaches the other place."""
@@ -419,7 +482,7 @@ class Inline(Sending):
             for t, name in zip(self.texts(flow, *parts[0]), self.texts(flow, *parts[1]) if len(parts) > 1 else ()):
                 name = self.absolute(name)
                 self.write_path(name)
-                self.link(name, self.absolute(t, os.path.dirname(name)))
+                self.link(name, t)
         for _, parts in self.calls(RELOCATES, flow.text, language):
             old, new = [list(self.texts(flow, *part)) for part in parts[:2]] if len(parts) > 1 else ((), ())
             if old and new:

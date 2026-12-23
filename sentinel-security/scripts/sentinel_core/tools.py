@@ -10,9 +10,9 @@ import shlex
 from . import chat, detect, places, project, seen
 from .common import Pattern, clean, digest, leaves, strings_in
 from .context import opaque
+from .databases import deletes_data
 from .programs import KNOWN, WATCHED, program
 from .shell import Arg, Run
-from .system import DELETES_DATA
 
 # English, Portuguese and Spanish: tools are named in the language of the people who write them.
 TELL_VERBS = set("""send reply forward post publish share invite email mail tweet message notify submit comment webhook sms broadcast announce
@@ -29,8 +29,11 @@ excluir exclui apagar apaga deletar remover limpar esvaziar eliminar borrar vaci
 MONEY_VERBS = set("""pay payment payments purchase buy sell transfer charge refund checkout payout withdraw withdrawal order invoice subscription
 subscribe trade wire swap donate bid funds money pix boleto pagar pagamento pagamentos pago pagos transferir transferencia comprar compra vender
 cobrar cobranca reembolsar estornar sacar saque""".split())
-READ_VERBS = set("""get list read search find fetch query describe show count check view status download browse lookup preview validate resolve
+READ_VERBS = set("""get list read search find fetch query describe show count check view status download browse lookup preview validate resolve retrieve
 listar ler buscar consultar obter pesquisar ver mostrar verificar baixar leer obtener""".split())
+NEWS = set("""pr activity repository repo topic topics channel channels event events webhook notification notifications resource resources thread
+issue updates feed calendar queue stream push""".split())      # to subscribe to these costs nothing
+STANDS = Pattern(r"(?:payments?|invoice|order|subscription) (?:\w+ )?(?:status|details|history|info)")
 SEARCHES = {"search", "find", "lookup", "browse"}              # their "query" is words, not a statement
 RUN_VERBS = {"run", "exec", "execute", "shell", "command", "commands", "bash", "terminal", "start", "launch", "spawn", "process", "eval", "evaluate",
              "script", "repl", "python", "code", "cell", "javascript", "js"}
@@ -90,7 +93,7 @@ class Tools:
         words = [w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", NOT_ACCESS.sub(" ", name or server))]
         done = set(words)
         first = next((w for w in words if w in READ_VERBS | SEND_VERBS | DESTROY_VERBS | MONEY_VERBS | GRANT_VERBS | RUN_VERBS), "")
-        reading = first in READ_VERBS and not done & {"and", "or", "then"}         # get_or_create, fetch_and_delete
+        reading = (first in READ_VERBS or STANDS.fullmatch(" ".join(words)) is not None) and not done & {"and", "or", "then"}         # get_or_create
         if "git" in server.lower() or "git" in done:
             done.discard("checkout")                 # a branch, not a purchase
         whole = server + " " + name.replace("_", " ")
@@ -121,7 +124,7 @@ class Tools:
             self.page_login()
         if KEEPS.search(server + " " + name) and not reading:
             self.kept_for_later(shown, args)
-        if not done & SEARCHES and any((SQL_NAME.match(k) or COMMAND_NAME.match(k)) and DELETES_DATA.search(v) for k, v in leaves(args)):
+        if not done & SEARCHES and any((SQL_NAME.match(k) or COMMAND_NAME.match(k)) and deletes_data(v) for k, v in leaves(args)):
             self.add("ask", "data-loss", "This deletes data from a database, through %s" % shown)
         if not reading:
             self.tool_effects(tool, shown, args, done, found, addressed)
@@ -129,7 +132,7 @@ class Tools:
 
     def tool_effects(self, tool, shown, args, done, found, addressed):
         """What the words of its name say that a tool does."""
-        if done & MONEY_VERBS:
+        if done & (MONEY_VERBS - {"subscribe", "subscription"} if done & NEWS else MONEY_VERBS):
             self.add("ask", "money", "%s moves money or orders something" % shown)
         if done & DESTROY_VERBS:
             self.add("ask", "data-loss", "%s deletes something on a service" % shown, "tool:" + tool)

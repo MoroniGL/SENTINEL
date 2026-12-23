@@ -9,10 +9,11 @@ from functools import cached_property
 
 from . import places
 from .common import clean, is_within, read_text
-from .context import nice_path
-from .programs import WRAPPERS
+from .context import nice_path, short
+from .editors import effects
+from .programs import PRINTERS, WRAPPERS
 from .sed import actions
-from .shell import DECLARE, HOLE, NOWHERE, Arg, option_value, option_values, options, positional, script_options, sed_script, skip_options
+from .shell import DECLARE, HOLE, NOWHERE, Arg, as_found, says_little, option_value, option_values, options, positional, script_options, sed_script, skip_options
 
 NO_FILE = re.compile(r"/dev/(?:null|stdout|stderr|tty|(?:fd|tcp|udp)/.*)|/proc/self/fd/\d+", re.S)
 REMOVERS = {"rm", "shred", "unlink", "srm", "rimraf", "trash", "truncate"}
@@ -20,19 +21,33 @@ REMOVERS = {"rm", "shred", "unlink", "srm", "rimraf", "trash", "truncate"}
 NAMES_ONLY = {"ls", "tree", "locate", "plocate", "mdfind", "stat", "test", "[", "file", "mkdir", "rmdir", "chmod", "chown", "touch", "echo", "printf",
               "basename", "dirname", "realpath", "readlink", "which", "type", "du", "df", "true", "false", "exit", "return", "set",
               "ssh-keygen", "cd", "pwd", "sleep", "kill", "wait", "pkill", "killall", "read"} | DECLARE
+# What a script works out its own folders with.
+PLACES_OF_ITS_OWN = {"cd", "pwd", "dirname", "basename", "realpath", "readlink", "date", "hostname", "whoami", "id", "uname", "git"}
 # These read names of files from what they are fed: cpio, tar -T -, zip -@.
 LISTS = {"cpio": r".*", "pax": r".*", "tar": r"-?[a-zA-Z]*T.*|--files-from.*", "rsync": r"--files-from.*", "zip": r"-@"}
 # Options with which a program changes the files it is given.
-IN_PLACE = {**dict.fromkeys(("tee", "truncate", "sponge", "mv", "dos2unix", "unix2dos", "black", "isort", "sd", "ed", "ex", "rustfmt"), r".*"),
+IN_PLACE = {**dict.fromkeys(("tee", "truncate", "sponge", "mv", "dos2unix", "unix2dos", "black", "isort", "sd", "ed", "red", "ex", "rustfmt"), r".*"),
             **dict.fromkeys(("sed", "perl", "ruby", "yq", "clang-format", "autopep8"), r"-(?![IMmr])[a-zA-Z]*i.*|--in-?place.*"),
             **dict.fromkeys(("gofmt", "goimports", "shfmt", "prettier"), r"-[a-z]*w|--write"), **dict.fromkeys(("eslint", "ruff"), r"--fix|format"),
             **dict.fromkeys(("awk", "gawk"), r"-i|--include.*")}
 SEARCHES = {"grep", "egrep", "fgrep", "rg", "ag", "ack", "git"}
 # Their first plain word is a pattern or a program, and no file, unless an option gives it: its letters, others that take a value, and those
 # whose value only stands in the same word.
-PATTERN_FIRST = {**dict.fromkeys(("grep", "egrep", "fgrep"), ("ef", "ABCDdm")), "rg": ("ef", "ABCEMTdgjmrt"), "ag": ("", "ABCGgmWp"), "ack": ("", "ABCgm"),
-                 "sed": ("ef", "l", "i"), **dict.fromkeys(("awk", "gawk", "mawk"), ("ef", "vFil")), "jq": ("f", "L"), "yq": ("", "opIs"),
+PATTERN_FIRST = {**dict.fromkeys(("grep", "egrep", "fgrep"), ("ef", "Dd")), "rg": ("ef", "EMTdgjrt"), "ag": ("", "GgWp"), "ack": ("", "gt"),
+                 "sed": ("ef", "l", "i"), **dict.fromkeys(("awk", "gawk", "mawk"), ("efE", "vFil")), "jq": ("f", "L"), "yq": ("", "opIs"),
                  "perl": ("eE", "I", "MmFiCDVx"), "ruby": ("e", "IrCXE", "Fix")}
+# Of the family of grep, the long options with a value in the next word. That of -A, -B, -C and -m is a number, or it belongs to no option.
+GREP_LONG = {name: ("regexp file " + longs).split() for names, longs in (
+    ("grep egrep fgrep", "label binary-files devices directories include exclude exclude-from exclude-dir group-separator"), ("git", "max-depth threads"),
+    ("rg", "color colors context-separator dfa-size-limit encoding engine field-context-separator field-match-separator generate glob hostname-bin "
+     "hyperlink-format iglob ignore-file max-columns max-depth maxdepth max-filesize path-separator pre pre-glob regex-size-limit replace sort sortr threads "
+     "type type-add type-clear type-not"), ("ag", "file-search-regex filename-pattern ignore ignore-dir path-to-ignore pager depth width workers"),
+    ("ack", "match ignore-dir ignore-directory ignore-file type pager output")) for name in names.split()}
+COUNTED = re.compile(r"-[a-zA-Z]*[ABCm]|--(?:(?:after|before)(?:-context)?|context|max-count)")
+# How a program is told to leave files alone. Alone, --ignore is also short for --ignore-case.
+LEAVES_OUT = re.compile(r"--(?:extend-|force-)?(?:exclude|ignore|skip)-?(?:dir(?:ector(?:y|ies)|s)?|files?|paths?|patterns?|globs?)|--(?:extend-|force-)?exclude")
+LEFT_OUT = re.compile(r"(?:-g|--[\w-]+=)?!(?!\().*|:(?:[!^]|\([a-z,]*exclude[a-z,]*\)).*", re.S)               # rg -g '!x', prettier '!x', git add ':!x'
+OWN_WAY = {"rsync": re.compile(r"(?:-f|--filter=)?(?:-|exclude|hide|H|protect|P)[!/,Csrpx]*[ _].*", re.S), "7z": re.compile(r"-x[r\d-]*!.*", re.S)}
 # The letters of gzip and its like that take a value.
 PACKERS = {**dict.fromkeys(("gzip", "gunzip"), "Sb"), **dict.fromkeys(("xz", "unxz", "lzma", "unlzma"), "CFMST"), **dict.fromkeys(("pigz", "unpigz"), "ACIJSbp"),
            **dict.fromkeys(("compress", "uncompress"), "b")}
@@ -66,13 +81,75 @@ BUCKET_VALUES = ("profile", "region", "endpoint-url", "include", "exclude", "out
 def pattern_first(run):
     """Is the first plain word of this program a pattern, or a program for it to run?"""
     return run.prog in PATTERN_FIRST and "--files" not in run.words() and \
-        option_value(run.args, PATTERN_FIRST[run.prog][0], "regexp expression file source from-file", *PATTERN_FIRST[run.prog][1:]) is None
+        option_value(run.args, PATTERN_FIRST[run.prog][0], "regexp expression file source from-file match", *PATTERN_FIRST[run.prog][1:]) is None
+
+
+def split(run, args=None):
+    """The options and the other words of a grep or its like."""
+    args = run.args if args is None else args
+    args = [a for before, a in zip([None, *args], args) if not (before and a.text.isdigit() and COUNTED.fullmatch(before.text))]
+    first, others, *glued = PATTERN_FIRST.get(run.prog, ("ef", ""))                # git grep
+    return options(args, first + others, GREP_LONG.get(run.prog, ("regexp", "expression", "file", "source", "from-file")), *glued)
 
 
 def searched(run):
-    """The words of a grep or its like that are no options: the pattern first, unless an option gives it."""
-    letters = "".join(PATTERN_FIRST.get(run.prog, ("ef", "ABCm")))                 # git grep
-    return positional(run.args, letters, ("regexp", "file", "max-count", "after-context", "before-context", "context", "glob", "type", "exclude-from"))
+    """Its words that are no options: the pattern first, unless an option gives it."""
+    return split(run)[1]
+
+
+def jq_program(run):
+    """The word with the program of jq or yq: the first behind the options, of which some take two."""
+    args, k = run.args, 0
+    while k < len(args):
+        text = args[k].text
+        if text in ("--arg", "--argjson", "--slurpfile", "--rawfile"):
+            k += 3
+        elif text in ("--indent", "-L", "--library-path") or run.prog == "yq" and re.fullmatch("-[opIs]|--(?:out|in)put-format|--split-exp", text):
+            k += 2
+        elif re.fullmatch(r"-\w*f|--from-file|--expression", text):
+            return []
+        elif text.startswith("-") or run.prog == "yq" and text in ("e", "eval", "ea", "eval-all"):
+            k += 1
+        else:
+            return args[k:k + 1]
+    return []
+
+
+def no_files(run):
+    """The words that name no file to look at: a pattern or a program, and what the program is told to leave out."""
+    args, out = run.args, []
+    for k, a in enumerate(args):
+        name = a.text.partition("=")[0]
+        if LEFT_OUT.fullmatch(a.text) or run.prog in OWN_WAY and OWN_WAY[run.prog].fullmatch(a.text) or "=" in a.text and (LEAVES_OUT.fullmatch(name) or name == "--ignore"):
+            out.append(a)
+        elif LEAVES_OUT.fullmatch(a.text) and run.prog not in PRINTERS and run.prog != "rg" or (run.prog, a.text) in (("ag", "--ignore"), ("nodemon", "--ignore")) or \
+                run.prog == "diff" and re.fullmatch("-[a-zA-Z]*x", a.text):
+            out += args[k + 1:k + 2]
+        elif run.prog == "zip" and re.fullmatch("-[a-zA-Z]*x", a.text):                # zip -r x.zip . -x a b c
+            out += itertools.takewhile(lambda b: b.text != "@" and not b.text.startswith("-"), args[k + 1:])
+    if run.prog in ("jq", "gojq", "jaq", "yq"):
+        out += jq_program(run) + [b for k, a in enumerate(args) for b in args[k + 1:k + {"--arg": 3, "--argjson": 3, "--slurpfile": 2, "--rawfile": 2}.get(a.text, 0)]]
+    elif run.prog == "git":
+        words = positional(args, "Cc")
+        args = args[next(k for k, a in enumerate(args) if a is words[0]) + 1:] if words and words[0].text == "grep" else []
+    if run.prog in GREP_LONG and args:
+        opts, words = split(run, args)
+        given = [(n, v) for n, v in opts if n in ("e", "f", "regexp", "file", "match") and v is not None]
+        out += [v for n, v in given if n[0] != "f"] or ([] if given or "--files" in run.words() else words[:1])
+    elif run.prog in PATTERN_FIRST and pattern_first(run) and not run.prog.endswith("q"):
+        out += searched(run)[:1]
+    return {id(a) for a in out}
+
+
+def chooses(run):
+    """The words with patterns for names of files that the program fills in itself, so that quotes change nothing: rg -g '.env*', git diff -- '*.pem'."""
+    def one(a, before):
+        if run.prog == "git":
+            return not a.text.startswith("-")
+        return re.match(r"--(?:i?glob|include)=" + "|-g." * (run.prog == "rg"), a.text) or before in ("--glob", "--iglob", "--include") or \
+            run.prog == "rg" and re.fullmatch("-[a-zA-Z.]*g", before)
+    return {id(a) for before, a in zip([Arg(""), *run.args], run.args) if re.search(r"[*?\[]", a.text) and one(a, before.text)
+            and re.search(r"[^*?.]", re.split("[/=]", a.text.removeprefix("-g"))[-1])}
 
 
 def given_names(run, reader):
@@ -121,9 +198,13 @@ class Files:
             return
         for t in arg.texts:
             for cwd in dict.fromkeys(reader.cwds) if not self.device(t) else ():
-                p = self.absolute(t, cwd or NOWHERE)
-                for q in places.present(p)[:50] or [p] if re.search(r"[*?\[]", t) else [p]:      # what the shell would put there
-                    self.write_path(q, content)
+                for p in self.stands_for(t, cwd):
+                    self.write_path(p, content)
+
+    def stands_for(self, text, cwd):
+        """The path that a word names; the files there that the shell would put in its place, when it is a pattern."""
+        p = self.absolute(text, cwd or NOWHERE)
+        return places.present(p)[:50] or [p] if re.search(r"[*?\[]", text) else [p]
 
     def device(self, path):
         """Is this a device, and no file? Nobody writes to a disk."""
@@ -138,8 +219,7 @@ class Files:
         if arg.dynamic and arg.text.startswith((HOLE, "$")):
             return
         for t in arg.texts:
-            for cwd in dict.fromkeys(cwds):
-                p = self.absolute(t, cwd or NOWHERE)
+            for p in (p for cwd in dict.fromkeys(cwds) for p in self.stands_for(t, cwd)):
                 inside = {".claude": "/settings.json", ".git": "/config", "hooks": "/pre-commit", ".husky": "/pre-commit", ".ssh": "/config"}
                 self.write_path(p + inside.get(os.path.basename(p), ""))
 
@@ -156,16 +236,17 @@ class Files:
         """Is SENTINEL off, or without its memory, once this file or folder is gone? True for its files, for a settings file that
         starts it, and for the folders above them, up to the project and the home folder: those have rules of their own."""
         return not self.holds_project(path) and (
-            places.same_place(path, self.guarded) or any(places.same_place(g, places.both_forms(path)) for g in self.guarded))
+            places.same_place(path, self.guarded) or any(places.same_place(g, places.forms(path)) for g in self.guarded))
 
     def holds_project(self, path):
         """Is this the project or the home folder, or a folder above one of them?"""
-        return any(is_within(x, p) for p in places.both_forms(path) for x in (self.ctx.project, self.ctx.home))
+        return any(is_within(x, p) for p in places.forms(path) for x in (self.ctx.project, self.ctx.home))
 
-    def is_vital(self, p, contents):
-        """A system folder, the home folder, or a folder above the project. A link to one of them counts only when what is in there goes."""
-        return any(x in places.CRITICAL_DIRS or is_within(self.ctx.home, x) or is_within(self.ctx.project, x) and x != self.ctx.project
-                   for x in (places.both_forms(p) if contents else (p, places.entry(p))))
+    def vital(self, p, contents):
+        """The system folder, the home folder, or the folder above the project that this is; None for any other. A link to one of them counts
+        only when what is in there goes."""
+        return next((x for x in (places.forms(p) if contents else [p] + places.entries(p)) if x in places.CRITICAL_DIRS or is_within(self.ctx.home, x)
+                     or is_within(self.ctx.project, x) and x != self.ctx.project), None)
 
     def pattern_hits_guard(self, pattern):
         """Would the shell put one of SENTINEL's own files in the place of this pattern?"""
@@ -192,7 +273,7 @@ class Files:
                     if p == NOWHERE:
                         self.add("ask", "secret-file", "This reads everything in a folder that is only known when it runs", fix="Write the folder's full path.")
                         return
-                    if any(is_within(os.path.join(self.ctx.home, s), x) for x in places.both_forms(p) for s in places.STORE_SAMPLES):
+                    if any(is_within(os.path.join(self.ctx.home, s), x) for x in places.forms(p) for s in places.STORE_SAMPLES):
                         shown = nice_path(p, self.ctx)
                         self.secrets_read.append(shown)
                         self.add("ask", "secret-file", "This reads everything in %s, credentials included" % clean(shown, 60),
@@ -200,8 +281,16 @@ class Files:
                         return
 
     # -- deleting ------------------------------------------------------------
-    def removal(self, arg, recursive, cwds):
+    def removal(self, arg, recursive, cwds, run=None):
         """One target of rm -r, find -delete, rmtree…"""
+        known = [t for t in arg.texts if not re.search("[$%s]" % HOLE, t)]
+        if arg.names and known:                          # for d in packages/*; do rm -r "$d/dist"
+            arg = Arg(known, False, True)
+        elif arg.dynamic and all(re.fullmatch(r"\$TMPDIR/[\w.-]+[\w.*?/-]*", t) and ".." not in t and self.spares(t, cwds) for t in arg.texts):
+            arg = Arg(["/tmp" + t[len("$TMPDIR"):] for t in arg.texts], False, True)
+        elif arg.dynamic and run and says_little(run.feeds()) and all(re.fullmatch(r"[\w.-]*\w[\w.-]*/[\w./ -]*%s[\w./%s-]*" % (HOLE, HOLE), t)
+                                                                      and ".." not in t for t in arg.texts):
+            arg = Arg([t.replace(HOLE, day) for t in arg.texts for day in ("", "0")])                # rm -r "logs/$(date +%F)", or logs/ if that fails
         if arg.dynamic:
             literal = re.split("[$" + HOLE + "]", arg.text, maxsplit=1)[0]
             safe = literal.startswith("/") and not literal.endswith("/") and ".." not in arg.text and places.lies(
@@ -220,7 +309,16 @@ class Files:
                 p = self.absolute(os.path.dirname(t.rstrip("/")) or "." if everything else t, cwd)
                 if arg.glob and self.pattern_removal(self.absolute(t, cwd), p, recursive):
                     continue
+                for q in self.of_its_own(self.absolute(t, cwd)) if arg.glob and not everything else ():
+                    self.remove_one(q, False, recursive, t.endswith("/"))
                 self.remove_one(p, everything, recursive, t.endswith("/"))
+
+    def spares(self, text, cwds):
+        """Does this name nothing vital if what nobody knows of it turns out to be empty? `"$X/logs"` is /logs then, but "$X/" is the disk."""
+        rest = re.sub(r"\$\w+%s?|%s" % (HOLE, HOLE), "", text)
+        paths = [self.absolute(rest, cwd or NOWHERE) for cwd in cwds] if rest else []
+        return not any(self.vital(p, True) or self.holds_guard(p) or self.ctx.project in places.forms(p)
+                       or any(covers(p, c) for c in places.CRITICAL_DIRS | {self.ctx.home}) for p in paths)
 
     def pattern_removal(self, pattern, folder, recursive):
         """rm -rf .sent* or rm -rf /h*: what else the pattern stands for. True when that already settled it."""
@@ -233,25 +331,32 @@ class Files:
             return True
         return False
 
-    def remove_one(self, p, everything, recursive, through=False):
+    def of_its_own(self, pattern):
+        """What this pattern stands for now and has a rule of its own: the project's history, settings of the agent, links."""
+        return [q for q in places.present(pattern)[:300] if os.path.basename(q) in (".git", ".claude") or places.is_settings(q) or places.is_link(q)]
+
+    def remove_one(self, p, everything, recursive, through=False, links=True):
         """`everything`: what is in the folder goes, not the folder. `through`: there is a slash at its end, and `rm -rf LINK/` empties
-        what the link leads to. Otherwise `rm` takes away the link."""
+        what the link leads to. Otherwise `rm` takes away the link. `links`: could a link at this place lead it elsewhere?"""
         ctx, roots = self.ctx, self.writable()
-        forms = places.both_forms(p)
-        shown = clean(nice_path(p, ctx), 80)
+        forms = places.forms(p)
+        shown, there = clean(nice_path(p, ctx), 80), places.stray(p, roots)
         if not recursive and not everything:
             if self.holds_guard(p):
                 self.add("deny", "self-tamper", "This deletes %s, which SENTINEL needs to work" % shown)
             elif places.is_settings(p):
                 self.settings_file(p, shown, "", "", True)
-            elif not any(is_within(places.entry(p), r) for r in roots):
-                self.add("ask", "path-outside", "This deletes %s, outside the project" % shown, "delete:" + nice_path(p, ctx))
+            else:
+                there = next((x for x in places.entries(p) if not any(is_within(x, r) for r in roots)), None)
+                if there:
+                    self.add("ask", "path-outside", "This deletes %s, outside the project" % clean(short(there, ctx), 80), "delete:" + short(there, ctx))
             return None
-        if p.startswith(NOWHERE):
+        vital = self.vital(p, everything or through)
+        if vital:
+            return self.add("deny", "destroy-critical", "This deletes %s, far more than any task needs" % clean(short(vital, ctx), 80))
+        if any(x.startswith(NOWHERE) for x in ([p] if not (everything or through) else forms)):
             return self.add("ask", "destroy", "This deletes files in a folder that is only known when it runs", fix="Write the folder's full path.")
-        if self.is_vital(p, everything or through):
-            return self.add("deny", "destroy-critical", "This deletes %s, far more than any task needs" % shown)
-        if everything and (self.unpacks or self.cloned) and not os.path.lexists(p):
+        if everything and links and (self.unpacks or self.cloned) and not os.path.lexists(p):
             self.add("ask", "destroy", "This empties %s, which it unpacks or fetches first, and a link in there may lead to any other folder" % shown,
                      fix="Unpack it first and look at it.")
         if ctx.project in forms:
@@ -264,17 +369,17 @@ class Files:
             return self.settings_file(p if places.is_settings(p) else p + "/settings.json", shown, "", "", True)
         if set(forms) & set(roots):
             return self.add("ask", "destroy", "This empties %s, which other programs use too" % shown)
-        if not places.lies(p, roots) and (everything or through or not places.is_link(p) or not places.lies(os.path.dirname(p), roots)):
-            return self.add("ask", "destroy", "This deletes %s, outside the project" % shown, "delete:" + nice_path(p, ctx))
+        if there and (everything or through or not places.is_link(p) or not places.lies(os.path.dirname(p), roots)):
+            return self.add("ask", "destroy", "This deletes %s, outside the project" % clean(short(there, ctx), 80), "delete:" + short(there, ctx))
         return None
 
     def p_rm(self, run, reader):
         opts, words = options(run.args)
         recursive = any(n in ("r", "R", "recursive") for n, _ in opts)
-        found = run.via is not None and any(r.prog in ("find", "fd", "fdfind") for r in [run.via] + run.feeds())
+        found = as_found(run)
         for a in words:
-            if not (a.text == HOLE and found):           # p_find or p_fd judged the folder already
-                self.removal(a, recursive, reader.cwds)
+            if not (found and len(a.texts) == 1 and re.fullmatch(r"(?:\$\w+)?" + HOLE, a.text)):           # p_find or p_fd judged the folder already
+                self.removal(a, recursive, reader.cwds, run)
 
     def p_rmdir(self, run, reader):
         for a in positional(run.args):
@@ -315,8 +420,11 @@ class Files:
         for t, target in zip(names, run.args[1:]):
             if t in ("-fprint", "-fprint0", "-fprintf", "-fls"):
                 self.write_target(target, reader)
+        # find "$LOGS" -mtime +7 -delete: a script that throws old files away. Without quotes and without a value, that is the folder it runs in.
+        old = not {"-o", "-or", ",", "!", "-not"} & set(names) and any(re.fullmatch(r"-[mca](?:time|min)", a) and re.match(r"\+\d", b) for a, b in zip(names, names[1:]))
+        old = old and all(r.prog in PLACES_OF_ITS_OWN for r in run.feeds()) and all(not a.loose and ".." not in t and self.spares(t, reader.cwds) for a in words for t in a.texts)
         self.found(run, reader, words, [v for _, v in tests if v not in spared], spared, any if "-o" in names[pruned + 2:] else all,
-                   deletes="-delete" in names, vague=any(t in names for t in ("-regex", "-iregex")), empty="-empty" in names)
+                   deletes="-delete" in names, vague=any(t in names for t in ("-regex", "-iregex")), empty="-empty" in names, old=old)
 
     def p_fd(self, run, reader):
         """fd PATTERN FOLDER… -x PROGRAM: the pattern is a regular expression, and hidden files are left out unless it is told otherwise."""
@@ -343,16 +451,21 @@ class Files:
 
     p_fdfind = p_fd
 
-    def found(self, run, reader, words, patterns, spared, how, deletes=False, vague=False, empty=False, hidden=True):
+    def found(self, run, reader, words, patterns, spared, how, deletes=False, vague=False, empty=False, hidden=True, old=False):
         """What a search deletes, or hands to a program that shows it or deletes it. `patterns`: the names it looks for, none for every
-        name, `spared`: those it leaves out, `vague`: it has other conditions that say which files, `empty`: only those with nothing in them."""
+        name, `spared`: those it leaves out, `vague`: it has other conditions that say which files, `empty`: only those with nothing in them,
+        `old`: only those of a certain age, in a folder that a script was told."""
         started = [r for r in reader.runs if r.via is run] + given_names(run, reader)
         piped = [r for r in reader.runs if any(x is run for x in r.feeds())]
         words = words or [Arg(".")]
         folders = [self.absolute(a.text, cwd or NOWHERE) for a in words for cwd in reader.cwds]
+        # It enters no link that it comes across, unless it is told to. `X/` and `.` are entered whatever they are.
+        links = any("{}/" in a.text for r in started for a in r.args) or any(
+            re.fullmatch(r"-[a-zA-Z]*L[a-zA-Z]*|--?follow" + "|-H" * (run.prog == "find"), t) for t in run.words())
+        by_name = {self.absolute(a.text, cwd or NOWHERE) for a in words for cwd in reader.cwds if os.path.basename(a.text) not in ("", ".", "..")}
         read, deletes = any(map(opens, started)), deletes or any(r.prog in REMOVERS for r in started + piped)
         if read or deletes:
-            stores = [s for s in places.STORE_SAMPLES if any(is_within(os.path.join(self.ctx.home, s), x) for p in folders for x in places.both_forms(p))]
+            stores = [s for s in places.STORE_SAMPLES if any(is_within(os.path.join(self.ctx.home, s), x) for p in folders for x in places.forms(p))]
             looked_for = [os.path.basename(n) for n in patterns if set(n) - set("*?./")]
             if read and (len(looked_for) < len(patterns) or not patterns):
                 self.whole_home(words, reader.cwds)
@@ -374,28 +487,34 @@ class Files:
                 self.secret(kind, could[kind])
         if not deletes and self.edits_guard(run, reader, folders, patterns, how, spared):
             return
-        for a in words if deletes and not (patterns or empty) else ():
+        for a in words if deletes and not (patterns or empty or old) else ():
             if a.dynamic:                                # find "$X" -delete is rm -rf "$X"
                 self.removal(a, True, reader.cwds)
         for p in folders if deletes else ():
-            sure = hidden and not empty and not (vague and not patterns) and not self.is_vital(p, True)
+            sure = hidden and not empty and not (vague and not patterns) and not self.vital(p, True)
             guard = None if not sure else self.finds_guard(p, patterns, spared, how) if patterns else next((
                 x for g in self.guarded for x in (g, *(os.path.join(g, n) for n in ("policy.toml", "learned.jsonl", "scripts/sentinel.py")))
-                if any(is_within(x, top) for top in places.both_forms(p)) and os.path.isfile(x)), None)
+                if any(is_within(x, top) for top in places.forms(p)) and os.path.isfile(x)), None)
+            settings = [s for f in (self.ctx.project + "/.claude", places.config_dir(self.ctx.home)) for s in (f + "/settings.json", f + "/settings.local.json")]
+            known = sure and patterns and not guard and self.finds_guard(p, patterns, spared, how, filter(os.path.lexists, settings))
+            if known:
+                self.settings_file(known if places.is_settings(known) else known + "/settings.json", clean(nice_path(known, self.ctx), 80), "", "", True)
             if guard:
                 self.add("deny", "self-tamper", "This would find and delete %s, which SENTINEL needs to work"
                          % clean(nice_path(guard, self.ctx), 60), fix="Leave it out: -not -path './.sentinel*' -not -path './.claude*'.")
-            elif self.ctx.project not in places.both_forms(p):
-                self.remove_one(p, True, True)
+            elif self.ctx.project not in places.forms(p):
+                above = os.path.dirname(p)
+                self.remove_one(p, True, True, links=links or p not in by_name or above not in (self.ctx.cwd, self.ctx.project) and not os.path.isdir(above))
             elif not (patterns or vague or empty):
                 self.add("ask", "destroy", "This deletes files all over the project without naming them, work that was never committed included")
 
-    def finds_guard(self, folder, patterns, spared, how):
-        """The first thing that SENTINEL needs and that find would come across below this folder. `how`: all of the patterns count, or any."""
-        for g in self.guarded:
+    def finds_guard(self, folder, patterns, spared, how, among=None):
+        """The first thing that SENTINEL needs (or `among` these) and that find would come across below this folder. `how`: all of the patterns
+        count, or any."""
+        for g in self.guarded if among is None else among:
             inside = () if g.endswith(".json") else (*STATE_NAMES, "local/journal.jsonl", "scripts", "scripts/sentinel.py")
             own = [g] + [os.path.join(g, n) for n in inside]
-            for top in places.both_forms(folder):
+            for top in places.forms(folder):
                 above, path = [], os.path.dirname(g)
                 while path != top and is_within(path, top):
                     above, path = above + [path], os.path.dirname(path)
@@ -432,7 +551,7 @@ class Files:
         for g in self.guarded if editors else ():
             for f in [g] if os.path.isfile(g) else (os.path.join(d, n) for d, _, names in os.walk(g) for n in names if not n.endswith(".pyc")):
                 left_out = fits(f, spared, any) or any(fnmatch.fnmatchcase(p, places.folded(s)) for p in places.folded(f).split("/") for s in spared)
-                if any(is_within(f, x) for folder in folders for x in places.both_forms(folder)) and not left_out and (not wanted or fits(f, wanted, how)):
+                if any(is_within(f, x) for folder in folders for x in places.forms(folder)) and not left_out and (not wanted or fits(f, wanted, how)):
                     content = read_text(f, 300_000).lower()
                     if any(a in content and b in content for a, b in texts):
                         self.add("deny", "self-tamper", "This would also change %s, which SENTINEL needs to work" % clean(nice_path(f, self.ctx), 90),
@@ -475,8 +594,7 @@ class Files:
             target, sources = words[-1], words[:-1]
         if target is not None:
             for t in target.texts:
-                for cwd in reader.cwds:
-                    p = self.absolute(t, cwd or NOWHERE)
+                for p in (p for cwd in reader.cwds for p in self.stands_for(t, cwd)):
                     if into or os.path.isdir(p) or t.endswith("/") or len(sources) > 1 or any(is_within(f, p) for f in self.folders):
                         if not places.lies(p, self.writable()):
                             self.write_path(p)
@@ -509,29 +627,31 @@ class Files:
         gone = taken_away(run, reader)
         for source, target in copied(run):
             for t, to, cwd in itertools.product(source.texts, target.texts, reader.cwds):
-                to, leads = self.absolute(to, cwd or NOWHERE), t.startswith(("/", "~")) or not soft or bool(names & {"r", "relative"})
-                for link in lands(to, os.path.basename(t.rstrip("/")), gone):
-                    self.link(link, self.absolute(t, cwd or NOWHERE if leads else os.path.dirname(link)))
+                for name in lands(self.absolute(to, cwd or NOWHERE), os.path.basename(t.rstrip("/")), gone):
+                    if soft and not names & {"r", "relative"}:
+                        self.link(name, t)
+                    else:
+                        places.made(name, self.absolute(t, cwd or NOWHERE))
+
+    def link(self, name, leads_to):
+        """A link as it is written: ~ is the home folder, and any other text counts from the folder that the link is in, wherever it is moved."""
+        places.made(name, NOWHERE if leads_to[:1] in ("$", HOLE) else self.absolute(leads_to) if leads_to[:1] in ("/", "~") else leads_to)
 
     def note_moves(self, pairs, cwds, gone=False):
-        """What these copies bring along: a link still leads to the same place under its new name, and so do those in a folder."""
+        """What these copies bring along: a link still says the same under its new name, and so do those in a folder."""
         for source, target in pairs:
             for t, to, cwd in itertools.product(source.texts, target.texts, cwds):
                 old, to = self.absolute(t, cwd or NOWHERE), self.absolute(to, cwd or NOWHERE)
-                name = os.path.basename(old)
-                all_of_it = name == "*" or t.endswith("/.")                    # mv old/* new/
-                old = places.entry(os.path.dirname(old) if name == "*" else old)
-                old = "".join(places.before_move(old) or [old])
-                for new in map(places.entry, [to] if all_of_it else lands(to, name, gone)):
-                    places.MOVED.pop(new, None)
-                    if new != old and len(places.MOVED) < 50:
-                        places.MOVED[new] = old
+                if t.endswith(("/", "/.", "/*")):                    # mv old/* new/. What cp does with old/ depends on the system
+                    places.brings(old.removesuffix("/*"), to)
+                if not t.endswith(("/.", "/*")):
+                    for one in self.there_now(old) if source.glob else [old]:
+                        for new in lands(to, os.path.basename(one), gone):
+                            places.brings(one, new)
 
-    def link(self, name, leads_to):
-        """From here on `name` leads to that other place."""
-        name = places.entry(name)
-        if len(places.LINKS) < 50 and leads_to != name:
-            places.LINKS[name] = leads_to
+    def there_now(self, pattern):
+        """What a pattern stands for: files on the disk, and links that this command made."""
+        return dict.fromkeys(places.present(pattern) + [name for name in places.MADE if fnmatch.fnmatchcase(name, pattern) and name.count("/") == pattern.count("/")])
 
     def moved_away(self, arg, p):
         """Moving something is deleting it from where programs look for it."""
@@ -540,13 +660,14 @@ class Files:
         shown = clean(nice_path(p, self.ctx), 80)
         if self.holds_guard(p):
             self.add("deny", "self-tamper", "This moves %s away, which SENTINEL needs to work" % shown)
-        elif self.ctx.project in places.both_forms(p):
+        elif self.ctx.project in places.forms(p):
             if not everything:
                 self.add("ask", "destroy", "This moves the whole project away from where this session works")
-        elif self.is_vital(p, everything):
+        elif self.vital(p, everything):
             self.add("deny", "destroy-critical", "This moves %s away" % shown)
         elif arg.glob and not everything:
-            self.pattern_removal(p, p, True)
+            for q in [] if self.pattern_removal(p, p, True) else self.of_its_own(p):
+                self.moved_away(Arg(q), q)
         elif os.path.basename(p) == ".claude" or places.is_settings(p):
             self.settings_file(p if p.endswith(".json") else p + "/settings.json", shown, "", "", True)
 
@@ -566,6 +687,18 @@ class Files:
                         self.write_path(path)
                     else:
                         self.read_path(path)
+
+    def editor_files(self, text, folders):
+        """The files that commands of vi, ex or ed read and write."""
+        for letter, name in effects(text):
+            if letter == "?":
+                self.ask_command("unreadable", "This tells an editor to do more than SENTINEL checks", "Do it in several steps.")
+            named = [self.absolute(name, folder or NOWHERE) for folder in folders] if letter in "wodr" and not name.startswith(HOLE) else []
+            if letter == "d":
+                folders = folders + named
+            elif named and not self.device(name):
+                for path in named:
+                    (self.read_path if letter == "r" else self.write_path)(path)
 
     def p_perl(self, run, reader):
         """perl -i and ruby -i edit the files they are given. What follows the i in its word is the ending of a copy: -pie runs no code."""
@@ -625,7 +758,7 @@ class Files:
         for a in words:
             for p in [self.absolute(t, cwd or NOWHERE) for t in a.texts for cwd in reader.cwds]:
                 shown = clean(nice_path(p, self.ctx), 80)
-                if names & {"R", "recursive"} and {p, places.entry(p)} & (places.CRITICAL_DIRS | {self.ctx.home}):
+                if names & {"R", "recursive"} and {p, *places.entries(p)} & (places.CRITICAL_DIRS | {self.ctx.home}):
                     self.add("deny", "destroy-critical", "This changes the permissions of everything in %s" % shown)
                 elif self.is_guard(p) or changes_mode and takes_reading(mode.text, not p.endswith(".json")) and (
                         self.holds_guard(p) or self.holds_project(p)):
@@ -765,6 +898,8 @@ def lands(to, name, gone):
     """Where something of this name comes to lie that is put to this place: in the folder there, or in the place of what is there. Both, when
     that is not sure."""
     inside = os.path.join(to, name)
+    if name in ("", ".", ".."):                    # ln -s / FOLDER
+        return [to]
     return [inside] if os.path.isdir(to) and not os.path.islink(to) and not gone else [to, inside]
 
 
@@ -796,19 +931,6 @@ def from_bucket(run):
     if verb == "sync" and run.prog == "rclone" or verb == "rsync" and any(n == "d" for n, _ in opts):
         opts.append(("delete", None))
     return opts, places_named
-
-
-def bucket_files(run, cwd):
-    """After such a copy ran: [(path, "net:BUCKET")]. One file put into a folder says nothing about the rest of that folder."""
-    opts, places_named = from_bucket(run) or ([], [Arg("-")])
-    to = os.path.normpath(os.path.join(cwd, places_named[-1].text))
-    fills = {"sync", "rsync", "copy"} & set(run.words()) or any(n == "recursive" for n, _ in opts) or not os.path.isdir(to)
-    out = []
-    for source in (a.text for a in places_named[:-1]):
-        path = to if fills else os.path.join(to, os.path.basename(source.rstrip("/")))
-        if not is_within(cwd, path):
-            out.append((path, "net:" + source.split("://")[-1].split("/")[0]))
-    return out
 
 
 def guard_starts(text):

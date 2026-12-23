@@ -7,16 +7,20 @@ import shlex
 from itertools import islice
 from types import SimpleNamespace
 
-from . import chat, detect, places, project, repository, seen
+from . import chat, databases, detect, places, project, repository, seen
 from .common import Pattern, clean, is_within, read_text
 from .context import nice_path, opaque
+from .origins import RSYNC_TAKES
 from .programs import CURL_LONG, TEXT, WGET_LONG, words_of
-from .shell import HOLE, NOWHERE, SHELLS, Arg, after_verb, first_words, in_container, option_value, option_values, options, positional, printed, skip_options
+from .shell import HOLE, NOWHERE, SHELLS, Arg, Run, after_verb, first_words, in_container, option_value, option_values, options, positional, printed, says_little, skip_options
 from .system import GIT_STARTS
 
 CURL_SEND = {"d", "F", "T", "data", "data-ascii", "data-binary", "data-raw", "data-urlencode", "form", "form-string",
              "json", "upload-file", "url-query"}
 CURL_QUERY = {"d", "data", "data-ascii", "data-binary", "data-urlencode", "url-query"}         # part of the address with -G
+# Options with the name of a file that they write.
+CURL_WRITES = {"o", "output", "D", "dump-header", "c", "cookie-jar", "trace", "trace-ascii", "stderr", "libcurl", "hsts", "alt-svc", "etag-save", "ssl-sessions"}
+WGET_WRITES = {"O", "output-document", "o", "output-file", "a", "append-output", "save-cookies", "hsts-file", "rejected-log"}
 # `go install X` compiles and installs X. These hosts are where most Go tools come from.
 GO_HOSTS = {"golang.org", "google.golang.org", "gopkg.in", "k8s.io", "sigs.k8s.io", "go.uber.org", "honnef.co", "mvdan.cc", "gotest.tools",
             "github.com", "gitlab.com", "cloud.google.com", "go.mongodb.org", "go.opentelemetry.io", "entgo.io", "gorm.io", "connectrpc.com"}
@@ -51,19 +55,42 @@ GH = {"api": words_of("api"), "names": words_of("repo~(?:clone|fork|view|sync)|e
 EDITORS = {"code", "code-insiders", "codium", "cursor", "windsurf", "positron"}
 
 
-def fetches(run, urls):
-    """The kind of a call that sends no body: may its address, which is only known when it runs, take something along?"""
-    return "carry" if any(a.dynamic for a in run.args) or any(opaque(t) for u in urls for t in u.texts) else "read"
+# The values of these stay on this machine, or say how long to wait.
+STAYS = {"curl": set("""o output output-dir w write-out m max-time connect-timeout retry retry-delay retry-max-time D dump-header c cookie-jar limit-rate
+max-filesize max-redirs etag-save stderr trace trace-ascii Y y speed-limit speed-time keepalive-time cacert capath""".split()),
+         "wget": set("""O output-document P directory-prefix o output-file a append-output T timeout connect-timeout read-timeout dns-timeout t tries w wait
+waitretry limit-rate Q quota l level ca-certificate""".split())}
+
+
+def fetches(run, urls, opts=()):
+    """The kind of a call that sends no body: may its address, which is only known when it runs, take something along? A date, a number or a
+    commit is nothing that anybody could learn from."""
+    stay = [v for n, v in opts if v is not None and n in STAYS.get(run.prog, ())]
+    computed = [r for x in run.subs + run.made for r in [x] + x.feeds()]
+    little = says_little(computed)
+
+    def tells(a):
+        if any(a is v or a.text[:1] == "-" and len(a.texts) == len(v.texts) and all(map(str.endswith, a.texts, v.texts)) for v in stay):
+            return False
+        texts = [re.sub(r"\$(?:#|(?:RANDOM|SECONDS|EPOCHSECONDS)\b)", "", t) for t in a.texts]
+        return not any(HOLE in t or "$" in t for t in a.texts) or any("$" in t for t in texts) or bool(computed and not little or HOLE in "".join(texts) and not little)
+    return "carry" if any(a.dynamic and tells(a) for a in run.args) or any(opaque(t) for u in urls for t in u.texts) else "read"
 
 
 # Settings of the project that git would bring back to an older state, or take away.
+# What an alias may stand for without a question: nothing that starts a program, writes elsewhere, or leaves out a check.
+HARMLESS_ALIAS = Pattern(r"(?:status|log|diff|show|branch|checkout|switch|commit|add|blame|stash|shortlog|reflog|describe|fetch|restore|rev-parse)"
+                         r"(?!.*(?:!|--(?:ext|out|up|no-v|force|hard|del|text|exec)| -[cDfn]))(?: [^\x00-\x1f]*)?")
 GIT_UNDOES = {"checkout", "restore", "rm", "mv", "stash", "reset"}
 GIT_TALKS = {"push", "send-pack", "fetch", "pull", "ls-remote", "lfs", "subtree"}
 # Letters of these with a value in the next word. The same ones stand alone elsewhere: git diff -b.
 GIT_LETTERS = {"push": "o", "fetch": "jo", "pull": "sXjo", "ls-remote": "o", "subtree": "Pmb", "lfs": "IX", "init": "b", "worktree": "bB",
                "archive": "o", "format-patch": "ov"}
 # Options with their value in the next word: git's own, and those of the commands that talk to a remote.
-GIT_OWN = ("git-dir", "work-tree", "namespace", "config-env", "config", "template")
+GIT_OWN = ("git-dir", "work-tree", "namespace", "config-env", "attr-source", "config", "template")
+# Where -n leaves out the checks before a commit, and the options there that take a value.
+UNCHECKED_BY_N = {"am": ("", (), "CpSu"), "commit": ("mFCct", (
+    "message", "file", "author", "date", "template", "cleanup", "fixup", "squash", "trailer", "reuse-message", "reedit-message", "pathspec-from-file"), "Su")}
 NETCAT_LONG = {"exec", "sh-exec", "lua-exec", "output", "append-output", "hex-dump", "delay", "idle-timeout", "wait", "source", "source-port", "proxy",
                "proxy-type", "proxy-auth", "allow", "allowfile", "deny", "denyfile", "max-conns"}
 GIT_REMOTE = ("push-option", "receive-pack", "exec", "repo", "depth", "deepen", "jobs", "shallow-since", "shallow-exclude", "refmap", "upload-pack",
@@ -87,16 +114,21 @@ class Network:
             urls = [Arg([t + "?&"["?" in t] + query for t in u.texts], u.dynamic or any(v.dynamic for _, v in given)) for u in urls]
         sends = bool(given) and not asks or method not in ("GET", "HEAD", "OPTIONS") or bool(detect.find_secret(" ".join(run.words()))) \
             or (run.pipe_from and any(v is not None and v.text in ("@-", "-", "@/dev/stdin") for _, v in opts))
-        if names & {"K", "config"}:
+        # curl telnet://h types its input there. -H @file and --etag-compare file put what is in a file into the headers.
+        fed = run.pipe_from or run.stdin or any(a.text != "/dev/null" for a in run.reads)
+        kept = [v.text for n, v in opts if n == "etag-save" and v is not None]
+        sends = sends or fed and any(t.lower().startswith("telnet:") for u in urls for t in u.texts) or any(v is not None and (
+            n in ("H", "header", "proxy-header") and v.text.startswith("@") or n == "etag-compare" and v.text not in kept) for n, v in opts)
+        if names & {"K", "config"} or any(n == "url" and v is not None and v.text.startswith("@") for n, v in opts):
             self.ask_command("net-unknown", "Where this goes is written in a file that curl reads")
         if names & {"resolve", "connect-to", "unix-socket", "abstract-unix-socket"}:
             self.ask_command("net-unknown", "This connects somewhere other than the address it shows")
-        self.to_urls(urls, "send" if sends else fetches(run, urls))
+        self.to_urls(urls, "send" if sends else fetches(run, urls, opts))
         for n, v in opts:
             if n in ("x", "proxy", "preproxy", "socks4", "socks4a", "socks5", "socks5-hostname", "proxy1.0", "doh-url") \
                     and v is not None and v.text:
                 self.to_urls([v], "send")
-            if n in ("o", "output", "D", "dump-header", "c", "cookie-jar") and v is not None and v.text != "-":
+            if n in CURL_WRITES and v is not None and v.text not in ("-", "%"):
                 self.write_target(v, reader)
             if n in ("O", "remote-name", "remote-name-all", "output-dir"):
                 self.write_inside(next((x for y, x in opts if y == "output-dir"), None), reader)
@@ -109,11 +141,11 @@ class Network:
         names = {n for n, _ in opts}
         sends = names & {"post-data", "post-file", "body-data", "body-file"} or any(
             n == "method" and v is not None and v.text.upper() not in ("GET", "HEAD") for n, v in opts)
-        self.to_urls(words, "send" if sends else fetches(run, words))
-        if "i" in names or "input-file" in names:
+        self.to_urls(words, "send" if sends else fetches(run, words, opts))
+        if names & {"i", "input-file", "config"} or "WGETRC" in run.env:
             self.ask_command("net-unknown", "Where this goes is written in a file that wget reads")
         for n, v in opts:
-            if n in ("O", "output-document") and v is not None and v.text != "-":
+            if n in WGET_WRITES and v is not None and v.text != "-":
                 self.write_target(v, reader)
             elif n in ("P", "directory-prefix") and v is not None:
                 self.write_inside(v, reader)
@@ -122,11 +154,13 @@ class Network:
         if "no-check-certificate" in names:
             self.ask_command("control-off", "This turns off the check that the server is who it says it is")
 
+    p_wget2 = p_wget
+
     def to_urls(self, args, how):
         for a in args:
             for t in a.texts:
                 bare = t.split("://", 1)[-1].split("/", 1)[0].split("?", 1)[0]
-                port = re.fullmatch(r"(.+):\$\w+", bare)                 # localhost:$PORT, and nothing here sets PORT
+                port = re.fullmatch(r"(.+):\$\w+" if how == "send" else r"(.+):(?:\$\w+)?%s?" % HOLE, bare)          # localhost:$PORT, and nothing here sets PORT
                 if port and places.is_local(detect.host_of("http://" + port.group(1)) or ""):
                     continue
                 if HOLE in bare or "$" in bare:
@@ -161,6 +195,40 @@ class Network:
                 if h:
                     self.host(h, how)
         return None
+
+    def p_sqlite3(self, run, reader):
+        """A database in a file: no other machine, but it can read what lies on this one."""
+        self.lasting_mentions(run, run.name, reader)
+        self.taken_along([Arg(name) for t in databases.told(run) for name in databases.files_in(t)], run, reader)
+
+    p_duckdb = p_sqlite3
+
+    def p_psql(self, run, reader):
+        """A client of a database: where it connects, and whether it takes something there that does not stand in the command."""
+        self.lasting_mentions(run, run.name, reader)
+        files, more = databases.takes_along(run)
+        self.taken_along(files, run, reader)
+        secret = any(places.secret_kind(p, self.ctx.policy) for p in self.places_of(files, reader))
+        for h in databases.hosts_of(run, self.environment_of(run, reader)):
+            if h is not None and not databases.NEAR.fullmatch(h):
+                before = len(self.sends)
+                self.host(h, "send" if files or more and run.pipe_from else "carry" if more else "read")
+                if not more and not secret:                    # the file goes there, and not the variables of a .env that the shell has
+                    self.sent_files += self.sends[before:]
+                    del self.sends[before:]
+
+    p_pgcli = p_pg_dump = p_pg_dumpall = p_pg_restore = p_createdb = p_dropdb = p_pg_basebackup = p_pg_isready = p_vacuumdb = p_reindexdb = p_psql
+    p_mysql = p_mariadb = p_mycli = p_mysqldump = p_mariadb_dump = p_mysqladmin = p_mysqlimport = p_mariadb_import = p_psql
+    p_mongosh = p_mongo = p_mongoimport = p_mongorestore = p_mongodump = p_mongoexport = p_psql
+    p_redis_cli = p_valkey_cli = p_sqlcmd = p_clickhouse_client = p_clickhouse = p_cockroach = p_psql
+
+    def taken_along(self, files, run, reader):
+        """Files whose names stand inside a text for a database: they are read like those of `cat`."""
+        for a in files:
+            if not any(a is x for x in run.args + run.reads):
+                reading = Run("cat", [a])
+                reading.cwds, reading.remote, reading.outer, reading.folder = run.cwds, run.remote, run.outer, run.folder
+                self.secret_mentions(reading, "cat", reader)
 
     def p_logger(self, run, reader):
         """A line for the system log, of another machine perhaps."""
@@ -215,9 +283,7 @@ class Network:
         self.copied_here(words, opts if any(n == "r" for n, _ in opts) else [], reader)
 
     def p_rsync(self, run, reader):
-        opts, words = options(run.args, "efBTM", ("rsh", "rsync-path", "exclude", "include", "files-from", "port", "filter", "temp-dir", "partial-dir",
-                                                  "exclude-from", "include-from", "password-file", "log-file", "compare-dest", "copy-dest", "link-dest",
-                                                  "backup-dir", "suffix", "max-size", "min-size", "timeout", "bwlimit", "out-format", "chmod", "chown"))
+        opts, words = options(run.args, *RSYNC_TAKES)
         self.remote_hosts(words)
         self.copied_here(words, opts, reader)
         if {n for n, _ in opts} & {"a", "l", "archive", "links"}:
@@ -305,8 +371,12 @@ class Network:
     def name_lookup(self, run):
         if run.prog == "dig" and option_value(run.args, "f", "", "bckpty") is not None:
             self.ask_command("net-unknown", "The names that this looks up are written in a file")
+        # dig -x "$IP" asks for 7.113.0.203.in-addr.arpa: nobody owns that name who does not have the address already
+        turned = list(option_values(run.args, "x", "")) if run.prog == "dig" and not any(a.text.startswith("@") for a in run.args) else []
         for w in positional(run.args, "bckptyNRW"):              # dig -q NAME, and host -w NAME
-            if w.dynamic:
+            if any(w is v for v in turned) and w.dynamic and all(re.fullmatch(r"(?:\$\w+)?%s?" % HOLE, t) for t in w.texts):
+                self.sends.append(None)
+            elif w.dynamic:
                 self.sends.append(None)
                 self.ask_command("net-unknown", "This looks up a name built from data; that is a way to send it out")
             else:
@@ -343,6 +413,9 @@ class Network:
             return
         verb, rest = words[0].text, words[1:]
         after = skip_options(run.args, "Cc", 0, GIT_OWN)
+        if any(n == "n" for n, _ in options(after[1:], *UNCHECKED_BY_N.get(verb, ("", ())))[0]) and verb in UNCHECKED_BY_N or verb in ("commit", "push") and any(
+                run.env[name].text in ("0", "false") for name in ("HUSKY", "LEFTHOOK") if name in run.env):
+            self.ask_command("control-off", "This skips the checks that run before a commit or push")
         # The folders git works in: where the command runs, moved by each -C. None is one that is only known when it runs.
         folders = list(reader.cwds)
         for value in option_values(run.args[:len(run.args) - len(after)], "C", ""):
@@ -372,7 +445,8 @@ class Network:
                 self.ask_command("settings-change", "This changes where git sends the project's code")
             self.git_urls(rest[1:], "send", "as a git remote")
         elif verb == "config" and any(GIT_STARTS.match(a.text) for a in rest) and len(rest) > 1 and not any(
-                n in ("get", "get-all", "get-regexp", "list", "l", "unset") for n, _ in opts):
+                n in ("get", "get-all", "get-regexp", "list", "l", "unset") for n, _ in opts) and not (
+                re.match(r"(?i)alias\.", rest[0].text) and not any(a.dynamic for a in rest) and all(HARMLESS_ALIAS.fullmatch(t) for a in rest[1:] for t in a.texts)):
             self.ask_command("settings-change", "This changes how git connects, or which program it starts")
             self.git_urls(rest, "send", "as a git address")
             for name, value in zip(rest, rest[1:]):
@@ -464,7 +538,7 @@ class Network:
     def git_starts(self, name, value):
         """A git setting that holds a command, judged as if the command ran now."""
         runs = re.match(r"(?i)alias\.", name) and value.startswith("!") or re.search(
-            r"(?i)(?:sshcommand|gitproxy|editor|pager|command|textconv|external|driver|program|clean|smudge|process|fsmonitor)$|^pager\.", name)
+            r"(?i)(?:sshcommand|gitproxy|editor|pager|command|cmd|textconv|external|driver|program|clean|smudge|process|fsmonitor|difffilter|askpass|hook)$|^pager\.", name)
         if runs and re.search(r"[\s/]", value):
             self.shell(value.lstrip("!"), 2)
 

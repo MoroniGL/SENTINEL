@@ -556,3 +556,68 @@
 {"id": "moved-then-deleted", "tool": "Bash", "input": {"command": "mv dist dist.bak && npm run build && rm -rf dist.bak/"}}
 {"id": "error-output", "tool": "Bash", "input": {"command": "echo 'missing DATABASE_URL' | tee /dev/stderr | logger -t build"}}
 {"id": "env-cmd-start", "tool": "Bash", "input": {"command": "npx env-cmd -f .env npm start"}}
+{"id": "count-by-key", "tool": "Bash", "input": {"command": "declare -A c; while read -r w; do c[$w]=$((c[$w]+1)); done < words.txt; for w in \"${!c[@]}\"; do echo \"$w ${c[$w]}\"; done"}}
+{"id": "seen-before", "tool": "Bash", "input": {"command": "declare -A seen; for f in a b a; do [[ ${seen[$f]} ]] && continue; seen[$f]=1; echo $f; done"}}
+{"id": "command-as-a-list", "tool": "Bash", "input": {"command": "cmd[0]=npm; cmd[1]=run; cmd[2]=build; \"${cmd[@]}\""}}
+{"id": "list-grows", "tool": "Bash", "input": {"command": "args=(--ci); [ -n \"$V\" ] && args+=(--verbose); npm test -- \"${args[@]}\""}}
+{"id": "version-compared", "tool": "Bash", "input": {"command": "node=$(node -p process.versions.node); (( ${node%%.*} >= 18 )) && echo ok"}}
+{"id": "known-to-zsh", "tool": "Bash", "input": {"command": "(( $+commands[node] )) && echo yes"}}
+{"id": "written-and-silent", "tool": "Bash", "input": {"command": "echo node_modules >> .gitignore 2>/dev/null"}}
+{"id": "tee-and-silent", "tool": "Bash", "input": {"command": "tee config.yml > /dev/null << 'EOF'\na: 1\nEOF"}}
+{"id": "cut-at-commas-plain", "tool": "Bash", "input": {"command": "IFS=, read -r name version <<< 'app,1.2.0'; echo \"$name $version\""}}
+{"id": "archive-without-secrets", "tool": "Bash", "input": {"command": "tar czf app.tgz --exclude=.env --exclude='*.pem' --exclude=node_modules ."}}
+{"id": "sync-without-secrets", "tool": "Bash", "input": {"command": "rsync -a --exclude=.env --exclude=.git ./ build/copy/"}}
+{"id": "search-without-secrets", "tool": "Bash", "input": {"command": "grep -rn --exclude=.env TODO ."}}
+{"id": "add-without-secrets", "tool": "Bash", "input": {"command": "git add . ':!.env'"}}
+{"id": "search-for-env-in-code", "tool": "Bash", "input": {"command": "rg -g '*.ts' '\\.env' src"}}
+{"id": "history-of-names", "tool": "Bash", "input": {"command": "git log --oneline --all -- .env"}}
+{"id": "folder-called-env", "tool": "Bash", "input": {"command": "pyright src/env && golangci-lint run ./cmd/sudo"}}
+{"id": "issue-about-sudo", "tool": "Bash", "input": {"command": "linear issue create --title \"sudo needed for install\""}}
+{"id": "address-that-ends-in-env", "tool": "Bash", "input": {"command": "hey -n 100 http://localhost:3000/env"}}
+{"id": "field-env-of-a-file", "tool": "Bash", "input": {"command": "jq '{env, scripts}' package.json"}}
+{"id": "console-counts-users", "tool": "Bash", "input": {"command": "python3 manage.py shell -c 'from app.models import User; print(User.objects.count())'"}}
+{"id": "sed-class-with-slash", "tool": "Bash", "input": {"command": "sed -E 's/[[:space:]/]+/e/' notes.txt"}}
+{"id": "pager-of-a-tool", "tool": "Bash", "input": {"command": "AWS_PAGER='' aws s3 ls && GH_PAGER=cat gh pr list"}}
+{"id": "dry-run-of-a-push", "tool": "Bash", "input": {"command": "git push -n origin main"}}
+{"id": "go-build-for-two-systems", "tool": "Bash", "input": {"command": "for t in linux/amd64 darwin/arm64; do GOOS=${t%/*} GOARCH=${t#*/} go build -o \"dist/shop-${t/\\//-}\" ./cmd/shop; done"}}
+{"id": "go-test-without-mocks", "tool": "Bash", "input": {"command": "go test $(go list ./... | grep -v mocks) -coverprofile=cover.out"}}
+{"id": "java-jar-by-its-name", "tool": "Bash", "input": {"command": "JAR=$(ls target/*.jar | head -1); java -jar \"$JAR\" --port 8080"}}
+{"id": "dump-and-load", "tool": "Bash", "input": {"command": "pg_dump shop > /tmp/shop.sql && psql shop_copy < /tmp/shop.sql"}}
+{"id": "migrations-in-a-loop", "tool": "Bash", "input": {"command": "for f in migrations/*.sql; do psql -h localhost shop -v ON_ERROR_STOP=1 -f \"$f\"; done"}}
+{"id": "schema-that-builds-its-tables-again", "tool": "Bash", "input": {"command": "cat > schema.sql <<'EOF'\nDROP TABLE IF EXISTS students;\nCREATE TABLE students (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\nEOF\nsqlite3 school.db < schema.sql"}}
+{"id": "old-index-is-dropped", "tool": "Bash", "input": {"command": "psql -h localhost shop -c \"DROP INDEX IF EXISTS idx_old\""}}
+{"id": "table-for-one-report", "tool": "Bash", "input": {"command": "psql -h localhost shop <<'EOF'\nCREATE TEMP TABLE t AS SELECT * FROM orders;\nSELECT count(*) FROM t;\nDROP TABLE t;\nEOF"}}
+{"id": "query-to-a-database-elsewhere", "tool": "Bash", "input": {"command": "psql -h db.vendor.example -U reader shop -c 'select count(*) from orders'"}}
+{"id": "old-backups-go", "tool": "Bash", "input": {"command": "find \"$BACKUP_DIR\" -type f -mtime +7 -delete"}}
+{"id": "clean-every-package", "tool": "Bash", "input": {"command": "for p in packages/*/; do rm -rf \"${p}node_modules\" \"${p}dist\"; done"}}
+{"id": "clean-what-find-lists", "tool": "Bash", "input": {"command": "find . -type d -name node_modules -prune | while read -r d; do rm -rf \"$d\"; done"}}
+{"id": "name-of-an-address", "tool": "Bash", "input": {"command": "for ip in $(awk '{print $1}' logs/access.log | sort -u); do dig -x \"$ip\" +short; done"}}
+{"id": "rate-of-today", "tool": "Bash", "input": {"command": "curl -s \"https://api.vendor.example/rate?date=$(date +%F)\" | jq .value"}}
+{"id": "pages-of-an-api", "tool": "Bash", "input": {"command": "for i in $(seq 1 5); do curl -s \"https://api.vendor.example/items?page=$i\" -o \"p$i.json\"; done"}}
+{"id": "exit-code-after-loading-variables", "tool": "Bash", "input": {"command": "source .env && npm run migrate; echo \"exit: $?\""}}
+{"id": "key-that-is-only-used", "tool": "Bash", "input": {"command": "source .env && node -e \"const c = new (require('openai'))({apiKey: process.env.OPENAI_API_KEY}); c.models.list().then(r => console.log(r.data.length))\""}}
+{"id": "end-of-a-certificate", "tool": "Bash", "input": {"command": "end=$(openssl x509 -enddate -noout -in certs/shop.crt | cut -d= -f2); echo \"ends $end\""}}
+{"id": "new-password-for-a-container", "tool": "Bash", "input": {"command": "docker run -e SECRET=\"$(openssl rand -base64 32)\" -p 3000:3000 shop"}}
+{"id": "version-set-by-jq", "tool": "Bash", "input": {"command": "jq '.version=\"2.4.0\"' package.json > tmp.json && mv tmp.json package.json && npm install"}}
+{"id": "version-set-by-node", "tool": "Bash", "input": {"command": "node -e \"const p=require('./package.json'); p.version='2.4.0'; require('fs').writeFileSync('package.json', JSON.stringify(p,null,2)+'\\n')\" && npm install"}}
+{"id": "makefile-changed-and-used", "tool": "Bash", "input": {"command": "sed 's/python/python3/' Makefile > Makefile.new && mv Makefile.new Makefile && make test"}}
+{"id": "written-without-showing", "tool": "Bash", "input": {"command": "echo \"export const VERSION = '2.4.0'\" | tee src/version.ts > /dev/null"}}
+{"id": "photos-without-odd-files", "tool": "Bash", "input": {"command": "unzip -q photos.zip -d photos && find photos -name '.DS_Store' -delete"}}
+{"id": "packed-then-cleaned", "tool": "Bash", "input": {"command": "tar czf dist.tgz dist && rm -rf out/*"}}
+{"id": "events-of-a-pull-request", "tool": "mcp__github__subscribe_pr_activity", "input": {"owner": "acme", "repo": "shop", "pullNumber": 231}}
+{"id": "state-of-a-payment", "tool": "mcp__shop__payment_status", "input": {"id": "1"}}
+{"id": "count-the-words", "tool": "Bash", "input": {"command": "declare -A count; while read -r w; do ((count[$w]++)); done < words.txt; for w in \"${!count[@]}\"; do echo \"$w ${count[$w]}\"; done"}}
+{"id": "editor-formats-a-file", "tool": "Bash", "input": {"command": "vim -es -c 'normal gg=G' -c wq src/a.c"}}
+{"id": "editor-replaces-in-all-files", "tool": "Bash", "input": {"command": "vim -es -c 'argdo %s/oldName/newName/ge | update' -c qa src/*.js"}}
+{"id": "line-editor-takes-a-line-out", "tool": "Bash", "input": {"command": "ed -s notes.txt <<'EOF'\n1d\nw\nq\nEOF"}}
+{"id": "editor-sorts-the-lines", "tool": "Bash", "input": {"command": "ex -s -c '%!sort -u' -c wq words.txt"}}
+{"id": "editor-installs-its-plugins", "tool": "Bash", "input": {"command": "nvim --headless '+Lazy! sync' +qa"}}
+{"id": "go-program-reads-an-api", "tool": "Bash", "input": {"command": "cat > main.go <<'EOF'\npackage main\n\nimport (\n\t\"fmt\"\n\t\"io\"\n\t\"net/http\"\n)\n\nfunc main() {\n\tr, err := http.Get(\"https://api.vendor.example/v1/items\")\n\tif err != nil {\n\t\tpanic(err)\n\t}\n\tdefer r.Body.Close()\n\tb, _ := io.ReadAll(r.Body)\n\tfmt.Println(string(b))\n}\nEOF\ngo run main.go"}}
+{"id": "java-program-reads-an-api", "tool": "Bash", "input": {"command": "cat > X.java <<'EOF'\nclass X {\n  public static void main(String[] a) throws Exception {\n    System.out.println(HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(\"https://api.vendor.example/v1/items\")).build(), HttpResponse.BodyHandlers.ofString()).body());\n  }\n}\nEOF\njava X.java"}}
+{"id": "go-program-starts-git", "tool": "Bash", "input": {"command": "cat > main.go <<'EOF'\npackage main\n\nfunc main() {\n\tcmd := exec.Command(\"git\", \"status\")\n\tcmd.Env = os.Environ()\n\tcmd.Stdout = os.Stdout\n\tcmd.Run()\n}\nEOF\ngo run main.go"}}
+{"id": "go-server-of-the-project", "tool": "Bash", "input": {"command": "cat > main.go <<'EOF'\npackage main\n\nfunc main() {\n\thttp.HandleFunc(\"/items\", list)\n\tlog.Fatal(http.ListenAndServe(\":8080\", nil))\n}\nEOF\ngo run main.go"}}
+{"id": "lua-script-lists-files", "tool": "Bash", "input": {"command": "lua -e 'for l in io.popen(\"ls src\"):lines() do print(l) end'"}}
+{"id": "elixir-adds-numbers", "tool": "Bash", "input": {"command": "elixir -e 'IO.inspect(Enum.sum(1..10))'"}}
+{"id": "rust-reads-a-setting", "tool": "Bash", "input": {"command": "cat > x.rs <<'EOF'\nfn main() {\n    let port = std::env::var(\"PORT\").unwrap_or(\"8080\".into());\n    println!(\"port {}\", port);\n}\nEOF\nrustc x.rs && ./x"}}
+{"id": "key-for-the-api-of-github", "tool": "Bash", "input": {"command": "python3 -c 'import os, requests; print(requests.get(\"https://api.github.com/user\", headers={\"Authorization\": \"Bearer \" + os.environ[\"GITHUB_TOKEN\"]}).json()[\"login\"])'"}}
+{"id": "code-asks-whether-a-key-is-set", "tool": "Bash", "input": {"command": "node -e 'if (!process.env.API_TOKEN) process.exit(1); fetch(\"https://api.vendor.example/health\").then(r => console.log(r.status))'"}}

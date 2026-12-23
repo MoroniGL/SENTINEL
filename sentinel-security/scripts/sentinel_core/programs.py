@@ -32,12 +32,12 @@ def _table(text):
     return out
 
 
-SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "rbash", "yash", "csh", "tcsh"}
-VERSIONED = Pattern(r"(python|pip|pypy|node|ruby|perl|php|lua|gcc|clang|java)[\d.]+")
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "rbash", "yash", "csh", "tcsh", "osh", "ysh", "posh", "pdksh", "oksh", "lksh"}
+VERSIONED = Pattern(r"(i?python|pip|pypy|node|ruby|perl|php|lua|gcc|clang|java)[\d.]+")
 # What runs code: the options that hold it, by letter and by name; other letters that take a value; subcommands before the script; letters
 # whose value only stands in the same word, so that the next one is never theirs: perl -i.bak, ruby -F:.
 _PYTHON, _NODE, _TSX = ("c", "", "WXm", ()), ("ep", "eval print", "rC", ("run", "watch")), ("ep", "eval print", "r", ("watch",))
-PYTHONS = {"python", "pypy", "ipython", "py"}
+PYTHONS = {"python", "pypy", "ipython", "py", "jython", "bpython", "ptpython", "micropython"}
 INTERPRETERS = dict.fromkeys(SHELLS, ("", "", "oO", ())) | {
     "source": ("", "", "", ()), ".": ("", "", "", ()), "fish": ("cC", "command init-command", "dfo", ()),
     **dict.fromkeys(PYTHONS, _PYTHON), "node": _NODE, "nodejs": _NODE, "nodemon": ("", "", "wexid", ()),
@@ -45,12 +45,15 @@ INTERPRETERS = dict.fromkeys(SHELLS, ("", "", "oO", ())) | {
     "bun": ("ep", "eval print", "r", ("run", "x")), "deno": ("", "", "c", ("run", "serve", "test", "bench", "compile", "install")),
     "perl": ("eE", "", "I", (), "MmFiCDVx"), "ruby": ("e", "", "IrCXE", (), "Fix"), "php": ("rBRE", "run", "dcSt", ()), "lua": ("e", "", "l", ()),
     "osascript": ("e", "", "l", ()), "Rscript": ("e", "", "", ()), "elixir": ("e", "eval", "r", ()), "groovy": ("e", "", "", ()),
-    "scala": ("e", "", "", ()), "streamlit": ("", "", "", ("run",)), "R": ("e", "", "fdg", ()), "octave": ("", "eval", "p", ()),
+    "scala": ("e", "", "", ()), "streamlit": ("", "", "", ("run",)), "R": ("e", "", "fdg", ()),
+    "octave": ("", "eval", "p", ()), "octave-cli": ("", "eval", "p", ()),
     "gnuplot": ("e", "", "", ())}
 # Other languages: how many plain words may name the file with the program (`go run x.go y.go`).
 LANGUAGES = {**dict.fromkeys(("julia", "raku", "guile", "racket", "luajit", "jruby", "ocaml", "runghc", "runhaskell", "ghc", "escript", "erl",
-                              "swift", "kotlin",
-                              "java", "clojure", "clj", "bb", "sbcl", "tcc", "maxima", "sage", "jshell"), 1), "crystal": 2, "nim": 3, "go": 9}
+                              "swift", "kotlin", "java", "clojure", "clj", "bb", "sbcl", "tcc", "maxima", "sage", "jshell", "amm",
+                              "janet", "fennel", "hy", "gosh", "qjs", "d8", "jsc", "rhino", "phantomjs", "luvit", "gorun", "yaegi", "csharp",
+                              "coffee", "lsc", "rust-script", "iex", "m4"), 1),
+             **dict.fromkeys(("crystal", "dart", "zig", "v", "scala-cli", "jbang", "stack", "dotnet", "kotlinc", "csi"), 2), "nim": 3, "go": 9}
 LONG_VALUES = {"require", "import", "loader", "experimental-loader", "env-file", "conditions", "input-type", "config", "project", "tsconfig",
                "check-hash-based-pycs", "title", "ext", "exec", "ignore", "delay", "encoding",
                "external-encoding", "internal-encoding", "enable", "disable", "parser", "backtrace-limit", "dump", "cwd"}
@@ -138,7 +141,7 @@ STARTS_IN = "chdir cwd cd dir directory wd workdir working-directory"          #
 STARTS_IN_C = {"env", "git", "mise", "npm", "pnpm", "poetry"}                  # with these also -C
 # The same columns for two programs that start others in ways of their own.
 SPECIAL = _table("""
-git Cc 0 git-dir work-tree namespace
+git Cc 0 git-dir work-tree namespace config-env attr-source
 parallel jSIaNnLlPC 0 jobs arg-file colsep delay joblog results timeout retries tmpdir wd workdir
 xargs adEILnPsJRS:iel 0 arg-file delimiter max-args max-procs max-chars process-slot-var
 """)
@@ -207,7 +210,7 @@ ONE_OFF = _table("npx pw 0 package workspace\nbunx p 0 package\npnpx p 0 package
 GROUPS = {"yarn": {"workspace": 2, "workspaces": 2}, "pnpm": {"recursive": 1, "multi": 1, "m": 1}, "hatch": {"env": 1}, "vercel": {"env": 1},
           "ip": {"netns": 1, "vrf": 1}}
 # These start a script by its name alone, with this interpreter.
-SCRIPTS_OF = {"uv": "python", "pipx": "python", "coverage": "python", "bundle": "ruby", "rails": "ruby"}
+SCRIPTS_OF = {"uv": "python", "pdm": "python", "hatch": "python", "pipx": "python", "coverage": "python", "bundle": "ruby", "rails": "ruby"}
 # `docker exec NAME cmd` and `docker run IMAGE cmd`: the options before the name that take no value; all others do.
 CONTAINERS = {"docker", "podman", "nerdctl", "docker-compose", "podman-compose"}
 NO_VALUE = set("""detach interactive tty rm init privileged read-only publish-all no-healthcheck oom-kill-disable sig-proxy quiet build no-deps no-TTY
@@ -227,7 +230,8 @@ rate referer request request-target resolve retry retry-delay retry-max-time sas
 socks5 socks5-gssapi-service socks5-hostname speed-limit speed-time stderr telnet-option tftp-blksize time-cond tls-max
 tls13-ciphers tlsauthtype tlspassword tlsuser trace trace-ascii trace-config unix-socket upload-file url url-query user
 user-agent variable write-out""".split())
-WGET_LONG = set("""append-output output-file input-file base config execute tries output-document start-pos timeout
+WGET_LONG = set("""backups ciphers compression ftp-password ftp-user hsts-file local-encoding pinnedpubkey prefer-family progress random-file regex-type
+rejected-log remote-encoding report-speed retry-on-http-error secure-protocol warc-dedup warc-file warc-header warc-max-size warc-tempdir append-output output-file input-file base config execute tries output-document start-pos timeout
 dns-timeout connect-timeout read-timeout wait waitretry quota bind-address limit-rate restrict-file-names user password
 use-askpass cut-dirs directory-prefix default-page http-user http-password proxy-user proxy-password referer header
 max-redirect user-agent load-cookies save-cookies post-data post-file method body-data body-file certificate
@@ -307,28 +311,36 @@ LINE_OPTIONS = {
     "doppler": ("", "command"), "infisical": ("", "command"),
     "fzf": ("", "preview"), "bat": ("", "pager"), "delta": ("", "pager"), "cdk": ("a", "app"), "go": ("",
             "exec toolexec vettool -exec -toolexec -vettool"),
-    "bsdtar": ("", "use-compress-program"), "wget": ("", "use-askpass"), "rsync": ("e", "rsh"), "scp": ("S", ""), "sftp": ("S", ""), "make": ("",
+    "bsdtar": ("", "use-compress-program"), "wget": ("", "use-askpass"), "rsync": ("e", "rsh"), "scp": ("S", ""), "sftp": ("S", ""), "make": ("E",
             "eval"),
+    "ag": ("", "pager"), "ack": ("", "pager"), "mosh": ("", "ssh"), "mysql": ("", "pager"), "mariadb": ("", "pager"), "gem": ("", "editor"),
 }
 # Programs whose plain words are whole command lines.
 TAKE_LINES = {"concurrently", "hyperfine", "npm-run-all", "tmux", "screen", "watch", "entr", "script", "sg"}
+VI = {"vim", "vi", "nvim", "gvim", "mvim", "view", "ex", "rvim", "rview", "vimdiff", "ed", "red"}
 # Programs that start others from their own language: vim's :!cmd, sqlite's .shell cmd, psql's \! cmd, sed's e cmd.
-SHELLS_OUT = {"vim", "vi", "nvim", "ex", "view", "ed", "emacs", "less", "more", "sqlite3", "psql", "mysql", "mariadb", "dc", "gdb",
+SHELLS_OUT = VI | {"emacs", "less", "more", "sqlite3", "psql", "mysql", "mariadb", "dc", "gdb",
               "lldb", "ftp", "sftp", "lftp", "expect", "gnuplot"}
 # …and those with a command in one of their words in some other way: what stands around it.
 AROUND = {name: Pattern(rx, re.S) for names, rx in (
     ("mvn mvnw", r"-Dexec\.executable=(.*)"), ("fastlane", r"command:(.*)"), ("convert magick mogrify identify", r"\|(.*)"),
     ("apt apt-get aptitude", r"(?i)(?:-o)?[\w:-]{0,80}::(?:pre|post)-(?:invoke|install)[\w:-]{0,80}=(.*)"),
-    ("hg", r"(?:--config=)?(?:alias|hooks)\.[\w.-]+=!?(.*)"), ("rpm rpmbuild rpmspec", r"(?>.*?%\()(.*)\).*"),
+    ("latexmk", r"--?(?:pdf|xe|lua|dvilua|pdfxe)?(?:la)?tex=(.*)"), ("hg", r"(?:--config=)?(?:alias|hooks)\.[\w.-]+=!?(.*)"), ("rpm rpmbuild rpmspec", r"(?>.*?%\()(.*)\).*"),
     ("pdflatex xelatex lualatex latex tex", r"(?>.*?write18\s*\{)(.*?)\}.*"), ("m4", r"(?>.*?\be?syscmd\(`?)(.*?)'?\).*"),
     ("fzf", r"(?>.*?\b(?:execute|become|reload|transform)[\w-]{0,30}[(:\[{])(.*?)[)\]}]?"),
     ("psql", r"(?i)(?>.*?\b(?:to|from)\s+program\s+')(.*?)'.*"))
           for name in names.split()}
 # Options with code in some language: its name, letters, names.
-CODE_OPTIONS = {"rake": ("ruby", "epE", "execute execute-print execute-continue"), "pry": ("ruby", "e", "exec"), "latexmk": ("perl", "e", ""),
-                "exiftool": ("perl", "", "-if -p"), "pylint": ("python", "", "init-hook"), "mongosh": ("node", "", "eval"), "mongo": ("node", "",
-                        "eval"),
-                "php": ("php", "", "execute")}                       # php artisan tinker --execute
+CODE_OPTIONS = {"rake": ("ruby", "epE", "execute execute-print execute-continue"), "latexmk": ("perl", "e", ""), "exiftool": ("perl", "", "-if -p"),
+                "pylint": ("python", "", "init-hook"), "mongosh": ("node", "", "eval"), "mongo": ("node", "", "eval")}
+# Consoles of frameworks do what a language, or a database, does with the same code: which one, how it takes code, their own options that hold some,
+# and what their plain words are. Without any, they take their input.
+CONSOLES = {name: tuple(row) for names, *row in (
+    ("manage.py shell|manage.py shell_plus|django-admin shell|django-admin shell_plus|django shell|scrapy shell", "python", "-c", "c", "command", ""),
+    ("flask shell|odoo shell|odoo-bin shell", "python", "-c", "", "", ""), ("rails console|rails c", "ruby", "-e", "", "", ""),
+    ("irb|pry", "ruby", "-e", "e", "exec", "file"), ("artisan tinker|console psysh|psysh|wp shell|wp eval-file|drush php:script|drush scr", "php", "-r", "", "execute", "file"),
+    ("wp eval|drush php:eval|drush php-eval|drush ev", "php", "-r", "", "", "code"), ("mix run", "elixir", "-e", "e", "eval", "file"), ("iex", "elixir", "-e", "e", "eval", ""),
+    ("manage.py dbshell|django-admin dbshell|rails dbconsole|rails db", "psql", "-c", "", "", "")) for name in names.split("|")}
 # What cmake -E does by other names.
 CMAKE = {"remove_directory": "rm -r", "remove": "rm", "copy": "cp", "copy_if_different": "cp", "copy_directory": "cp -r", "rename": "mv",
          "make_directory": "mkdir -p", "create_symlink": "ln -s", "create_hardlink": "ln", "chdir": "env -C", "time": "time", "env": "env"}
@@ -339,7 +351,7 @@ TEXT = set("""echo printf grep egrep fgrep rg ag ack jq yq gh glab hub say notif
 cowsay curl wget http https xh mail mutt sendmail osascript export declare local readonly typeset unset let true false cd dialog zenity
 ssh docker podman kubectl oc heroku fly flyctl vagrant gcloud lxc incus multipass limactl railway adb wsl""".split())
 # Programs that start nothing named in their words.
-KNOWN = TEXT | set("""ls cat head tail less more wc stat file sort uniq cut tr diff cmp comm tree du df find fd fdfind sed awk gawk mawk tee touch
+KNOWN = TEXT | set("""ls cat head tail less more wc stat file sort uniq cut tr diff cmp comm tree du df find fd fdfind sed sd awk gawk mawk tee touch
 mkdir rmdir ln cp mv rm chmod chown chgrp dd shred tar bsdtar gzip gunzip bzip2 xz zstd zip unzip 7z rar unrar git svn hg brew port apt
 apt-get aptitude dpkg dnf yum rpm pacman apk snap choco scoop winget nvm sdk rustup corepack npm pnpm yarn bun pip uv poetry pipenv pdm hatch
 conda mamba bundle gem composer cargo go mvn gradle gradlew mvnw dotnet swift xcodebuild pod fastlane flutter dart make cmake ninja just task
@@ -354,7 +366,12 @@ return code cursor subl vim vi nvim nano emacs open xdg-open pbcopy pbpaste xcli
 md5sum shasum sha256sum ffmpeg ffprobe convert magick exiftool pandoc latexmk pdflatex qpdf act trivy grype syft semgrep gitleaks
 trufflehog snyk hadolint shellcheck shfmt cloc tokei bat eza exa zoxide fzf delta lazygit tig claude codesign emulator keytool crontab at
 batch rsync scp sftp nc ncat netcat socat telnet ftp lftp trap xargs parallel sudo doas su fnm nodenv goenv jenv volta opam luarocks starship
-direnv pyenv rbenv mise asdf dircolors keychain register-python-argcomplete ssh-copy-id""".split()) | SHELLS
+direnv pyenv rbenv mise asdf dircolors keychain register-python-argcomplete ssh-copy-id
+virtualenv mkvirtualenv workon rmvirtualenv nodeenv ctest bats newman phpunit kubectx kubens fastboot""".split()) | SHELLS
+# An option with a text for people, and words that make one of a line: `fixed (sudo is no longer needed)` is no command.
+SAYS = Pattern(r"(?s)(?:-m|--(?:title|subject|summary|body|description|desc|message|msg|text|notes?|reason|comment|prompt|content|caption))(?:=.*)?")
+SENTENCE = Pattern(r"(?i)a|an|the|is|are|was|were|be|been|not|no|never|vs|for|of|to|in|on|at|by|with|and|or|but|when|while|after|before|out|as|only|still|again|if|than"
+                   r"|que|para|com|de|da|do|em|n\u00e3o|\u00e9|s\u00e3o|uma?|el|la|los|las|en|es|son|por|una?|con|y|e|o")
 # Programs whose effect the rules know.
 WATCHED = SHELLS | set("""rm rmdir unlink shred srm rimraf trash dd truncate mv cp tee ln install chmod chown chgrp mkfs wipefs curl wget http nc ncat
 netcat socat telnet ssh scp sftp rsync ftp sudo su doas pkexec run0 eval source python node perl ruby php osascript pwsh powershell claude
@@ -363,6 +380,9 @@ pip aws gcloud gsutil rclone systemctl launchctl iptables ufw shutdown reboot dr
 # Programs whose own options end where another program begins, by the letters and names that take a value.
 OWN_OPTIONS = {**WRAPPERS, **ONE_OFF, **{name: SPECIAL[name] for name in ("xargs", "parallel")},
                **{name: (PRIVILEGE[name][0], 0, PRIVILEGE[name][1]) for name in ("sudo", "doas", "pkexec", "run0")}}
+# Those that are files of their own, and not only words of the shell.
+ON_DISK = (KNOWN | WATCHED | set(INTERPRETERS) | set(OWN_OPTIONS)) - set("""cd pushd popd dirs source . eval exec exit return export declare local readonly
+typeset unset let set shopt trap history builtin""".split())
 # Homebrew installs the GNU tools with a g in front; npm packages do not always carry the name of their program.
 OTHER_NAMES = dict({"g" + n: n for n in """rm cp mv ln dd chmod chown chgrp cat head tail tee timeout nice nohup env stdbuf shred truncate unlink
 rmdir mkdir touch install sort split sed awk find xargs tar grep base64 make time""".split()},
@@ -379,7 +399,12 @@ TOOL_HOME = Pattern(r"\$(?:%s)(?:/[\w-][\w.-]*)+" % "|".join(sorted(TOOL_HOMES))
 # Variables whose value some program runs as a command…
 RUN_FROM_ENV = set("""GIT_SSH_COMMAND GIT_SSH GIT_EXTERNAL_DIFF GIT_PAGER PAGER MANPAGER SYSTEMD_PAGER BAT_PAGER GIT_EDITOR GIT_SEQUENCE_EDITOR
 EDITOR VISUAL GIT_ASKPASS SSH_ASKPASS SUDO_ASKPASS LESSOPEN LESSCLOSE PROMPT_COMMAND BROWSER GIT_PROXY_COMMAND RSYNC_RSH CVS_RSH
-FZF_DEFAULT_COMMAND npm_config_script_shell npm_config_git""".split())
+FZF_DEFAULT_COMMAND FZF_CTRL_T_COMMAND FZF_ALT_C_COMMAND npm_config_script_shell npm_config_git NPM_CONFIG_SCRIPT_SHELL NPM_CONFIG_GIT AWS_PAGER GH_PAGER
+GH_EDITOR GH_BROWSER GLAB_PAGER KUBE_EDITOR KUBECTL_EXTERNAL_DIFF PSQL_PAGER PSQL_EDITOR SYSTEMD_EDITOR SUDO_EDITOR DELTA_PAGER SVN_SSH SVN_EDITOR
+HGEDITOR HGMERGE RSYNC_CONNECT_PROG RESTIC_PASSWORD_COMMAND BORG_PASSCOMMAND BORG_RSH FCEDIT RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER""".split())
+# …or as options of its own, some of which start programs. How it reads them: as words, or as one text.
+OPTIONS_FROM_ENV = {"TAR_OPTIONS": "tar %s", "MANOPT": "man %s x", "ZIPOPT": "zip %s", "LESS": "less '%s' x", "VIMINIT": "vim -c '%s'", "EXINIT": "ex -c '%s'",
+                    "GVIMINIT": "vim -c '%s'", "FZF_DEFAULT_OPTS": "fzf %s", "MAKEFLAGS": "make %s", "GNUMAKEFLAGS": "make %s", "ACK_OPTIONS": "ack %s x"}
 # …or loads as code: a script, and a library nobody can read.
 SCRIPT_FROM_ENV = {"BASH_ENV": "sh", "ENV": "sh", "PYTHONSTARTUP": "python"}
 LIBRARY_FROM_ENV = {"LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "GCONV_PATH", "PERL5DB", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR"}
@@ -396,10 +421,24 @@ def program(word):
     return OTHER_NAMES.get(name, name)
 
 
+def started_by(word):
+    """The program that starts when this is the first word of a command. The disk of a Mac does not mind capitals: RM is rm there. The shell does."""
+    name = program(word)
+    small = name.lower()
+    m = VERSIONED.fullmatch(small)
+    return program(small) if name != small and name not in KNOWN and (m.group(1) if m else small) in ON_DISK else name
+
+
 def watched(word):
     name = program(word)
     m = VERSIONED.fullmatch(name)
     return (m.group(1) if m else name) in WATCHED
+
+
+def says(text):
+    """Is this a sentence for people? Letters only, no path, option or sign of the shell, and one of the small words every sentence needs."""
+    words = [w.strip("()'\".,:!?") for w in text.split()]
+    return len(words) > 2 and all(re.fullmatch(r"[^\W_](?:[\w'\u2019-]*\w)?", w) for w in words if w) and any(SENTENCE.fullmatch(w) for w in words[1:])
 
 
 def holds_command(text):

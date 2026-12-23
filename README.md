@@ -121,8 +121,8 @@ shows you a prompt first.
 - Attempts to teach it wrong: to make it block what you need, to flood it, to
   make it approve its own proposals, to plant orders in its memory.
 - Against real shells: a command can hide where a shell reads a text in another way than
-  the guard does. So more than a million random scripts were run with bash, zsh, dash, ksh,
-  mksh and busybox, and what they started was compared with what SENTINEL had seen.
+  the guard does. So more than two million random scripts were run with bash, zsh, dash,
+  ksh, mksh and busybox, and what they started was compared with what SENTINEL had seen.
 - By AI agents whose task was to break it: in several rounds they attacked the rules, the
   learning, the installation, everyday use and the documents. What they found was fixed,
   and the cases are now part of the tests.

@@ -18,6 +18,7 @@ KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "time", "
 COMPARES = {"=", "==", "!=", "=~", "<", ">", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-nt", "-ot", "-ef"}
 OPENERS = {"{", "if", "while", "until", "for", "select"}
 CLOSERS = {"fi", "done", "esac", "}"}
+RESERVED = KEYWORDS | CLOSERS           # behind these, a command may begin without a sign between
 COMPOUND = OPENERS | {"case", "[["}
 NAME = Pattern(r"[A-Za-z_][A-Za-z0-9_]*")
 PARAMETER = Pattern(r"[1-9]\d*|[@*]")
@@ -36,10 +37,14 @@ SOME_KNOW = {"coproc", "function", "repeat", "select", "time"}
 OPERATORS = ("&>>", "<<<", "<<-", ";;&", "&&", "||", ";;", ";&", ";|", "|&", "&>", "&!", "&|", "<<", ">>", ">|", ">&", "<&", "<>", ";", "&", "|",
              "(", ")", "<", ">", "\n")
 REDIRECTS = {"&>>", "&>", ">>", ">|", ">&", "<&", "<>", "<", ">", "3<"}
+TAKES_WORD = REDIRECTS | {"<<<", "3<<<"}
+FURTHER = Pattern(r"(?:[1-9]\d*|\{[A-Za-z_]\w*\})(?=<(?![&(>]))|\{[A-Za-z_]\w*\}(?=[<>](?!\())")          # 3< or {fd}>: which input or output
 ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "v": "\v",
            "\\": "\\", "'": "'", '"': '"', "?": "?"}
 HOLE = "\u2026"               # stands for text that is only known when the command runs
 AS_ON_MACOS = sys.platform == "darwin"          # is the bash here the one from 2007?
+VARIABLE = Pattern(r"\$\{[+#!]?(\w+)(?:\[[\w@*]*\])?(?:(?:%%?|##?)[\w.*?-]*)?\}|\$\+?(\w+)(?:\[[\w@*]*\])?")
+ELEMENT = Pattern(r"\[-?\d{1,4}(?:,-?\d{1,4})?\]")
 STARTED = Pattern(r"(?:^|[;&|(])\s*\$\{?\w+\}?\s+(?:[A-Za-z~/$.]|-[A-Za-z])")               # nor is $x -rf y
 PLAIN = Pattern(r"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})")
 PATHLIKE = Pattern(r"""(?<!\d)\.(?!\d)|~/|(?:^|[(;&|<>\s])["']?(?:/\w|\$\{?\w+\}?"?/[A-Za-z_~])""")       # in (( … )): this is no division
@@ -120,10 +125,10 @@ class Open:
 
 
 class Lexer:
-    """Splits text into operators and words. A word is a list of parts: ("lit", text, quoted), ("var", name, None, quoted), ("item", …)
-    likewise for ${name[0]}, ("edit", name, how, quoted) for ${name:-x} and the like, ("sub", script), ("from", script) for <(…),
-    ("into", script) for >(…), ("array", text) or ("pattern", text). A fifth field of a "var" says that it stands at the edge of a list in braces, which
-    may make its name longer. `old`: as bash 3 reads it, which knows no case, heredoc or # after a sign inside $( … )."""
+    """Splits text into operators and words. A word is a list of parts: ("lit", text, quoted), ("var", name, index, quoted) with the index
+    None or "[@]" or "[*]", ("item", …) likewise for ${name[0]} and ("bare", …) for $name[0], ("edit", name, how, quoted, index) for ${name:-x}
+    and the like, ("sub", script), ("from", script) for <(…), ("into", script) for >(…), ("array", text) or ("pattern", text). A fifth field of
+    a "var" says that it stands at the edge of a list in braces, which may make its name longer. `old`: as bash 3 reads it, which knows no case, heredoc or # after a sign inside $( … )."""
 
     def __init__(self, text, old=False, within=None):
         """`within`: the lexer of the text that this one is a part of."""
@@ -140,14 +145,14 @@ class Lexer:
 
     def tokens(self, inside=False, plain=False):
         """The operators and words. `inside`: up to the ) that closes what the lexer is in. `plain`: of a list, in which `case` is only a word."""
-        out, pending, state = [], [], Open(inside, plain)         # pending: heredocs whose body starts after this line
+        out, pending, state, further = [], [], Open(inside, plain), ""         # pending: heredocs whose body starts after this line
         while self.i < self.n:
             c = self.s[self.i]
             if c in " \t":
                 self.i += 1
-            elif c.isdigit() and re.compile(r"[1-9]\d*<(?![<&(>])").match(self.s, self.i):
-                self.i = self.s.index("<", self.i) + 1             # 3< FILE: the program can read it, but not as its input
-                out.append(("op", "3<"))
+            elif (c.isdigit() or c == "{") and not further and FURTHER.match(self.s, self.i):
+                self.i = FURTHER.match(self.s, self.i).end()       # 3< FILE: the program can read it, but not as its input
+                further = "3" * (self.s[self.i] == "<" and not self.s.startswith(("<&", "<>"), self.i))
             elif self.s.startswith("\\\n", self.i):
                 self.i += 2
             elif c == "#":
@@ -177,14 +182,15 @@ class Lexer:
                         self.fail("a heredoc has no text in the parentheses that it is in")
                     return out
                 if op in ("<<", "<<-"):
-                    out.append(["heredoc", ""])
+                    out.append(["further" if further else "heredoc", ""])
                     pending.append((out[-1], *self.mark(), op == "<<-"))
+                    further = ""
                     continue
                 if op == "\n" and state.coming == 1 and state.sure is None:
                     self.fail("not every shell sees a case in it")
                 if op != "\n" or state.coming != 1 or not state.sure:              # case WORD may stand on a line of its own
-                    out.append(("op", op))
-                    state.begin = len(out)
+                    out.append(("op", further + op))
+                    state.begin, further = len(out), ""
                 if op == "\n":
                     for slot, mark, quoted, strip in pending:
                         slot[1] = (self.heredoc(mark, quoted, strip, inside), quoted)
@@ -215,6 +221,10 @@ class Lexer:
         if second in ("for", "select", "repeat") and (text in ("do", "{") or second == "repeat") and begins_command(out[:-2]):
             out.append(("op", ";"))                      # for x do …, for (( … )) do …, and zsh's repeat 3 …
             state.begin, state.doubt = len(out), second == "repeat"
+        if text == "always" and out[-1:] == [("word", [("lit", "}", False)])]:
+            out.append(("op", ";"))                      # zsh: { … } always { … }
+            state.begin = len(out)
+            return
         begins = begins_command(out)
         if text == "{" and not begins and first_word(out, state.begin) == "function" or text in COMPOUND and second == "coproc" and begins_command(out[:-2]):
             out.append(("op", ";"))                      # zsh: function NAME NAME { … }; and bash: coproc NAME { … }
@@ -224,6 +234,9 @@ class Lexer:
         marks = marks_of(word) if begins and text != "{" and self.s.startswith("{", start) else []
         if marks and list_end(marks, 0) is None:         # {echo a}: only zsh sees a group in it
             self.i, word, state.doubt = start + 1, [("lit", "{", False)], True
+        if state.braces > 0 and text == "}" and not begins:
+            out.append(("op", ";"))                      # and there { echo a } is a whole group
+            state.begin = len(out)
         ends = state.braces > 0 and text != "}" and word and unquoted(word[-1]) and word[-1][1].endswith("}")
         if ends and sum({"{": 1, "}": -1}.get(m[1], 0) for m in marks_of(word) if unquoted(m)) < 0:
             out += [state.word(word[:-1] + [("lit", word[-1][1][:-1], False)] * (len(word[-1][1]) > 1), out), ("op", ";")]
@@ -249,7 +262,8 @@ class Lexer:
     def arithmetic(self):
         """A (( … )); None when two subshells would run or write something in it."""
         text = self.sum()
-        starts = text is None or any(watched(w) for w in re.findall(r"[\w./-]+", text)) or PATHLIKE.search(text) or STARTED.search(text)
+        plain = VARIABLE.sub(lambda m: "$" + (m.group(1) or m.group(2)), text or "")         # ${node%%.*} and $+commands[node] are no programs
+        starts = text is None or any(watched(w) for w in re.findall(r"[\w./-]+", re.sub(r"\$\w+", " ", plain))) or PATHLIKE.search(plain) or STARTED.search(plain)
         return None if starts else [("sum", text)]
 
     def sum(self):
@@ -588,7 +602,7 @@ class Lexer:
             if s.startswith("((", self.i):
                 text, end = self.sum(), self.i
                 if text is not None:                         # $(( arithmetic )) is a number, like $#
-                    return [("var", "#", None, quoted)] + [("sub", x) for x in nested(text, self)]
+                    return [("var", "#", text, quoted)] + [("sub", x) for x in nested(text, self)]
                 self.i = i + 1
             inner = self.script()
             if end not in (None, self.i) and not self.old:
@@ -602,9 +616,9 @@ class Lexer:
             m = HELD.match(body, len(body) > 1 and body[0] == "!")
             at = re.compile(r"\[[^\]$`]*\]|").match(body, m.end()) if m else None
             if m and m.start() == 0 and at.end() == len(body):
-                return [("item" if at.group(0) not in ("", "[@]", "[*]") else "var", m.group(0), None, quoted)]
+                return [("item" if at.group(0) not in ("", "[@]", "[*]") else "var", m.group(0), at.group(0) or None, quoted)]
             how = body[at.end():] if m else ""
-            edit = [("edit", m.group(0), "!" * m.start() + how, quoted)] if m else [("var", "", None, quoted)]
+            edit = [("edit", m.group(0), "!" * m.start() + how, quoted, at.group(0))] if m else [("var", "", None, quoted)]
             return edit + [("sub", x) for x in nested(body, self) if not re.match(r":?[-=+?]", how)]     # those are read with the word
         if nxt == "[":
             m = OLD_SUM.match(s, i) or self.fail("not every shell knows a $[ … ]")
@@ -621,11 +635,16 @@ class Lexer:
             more = MODIFIED.match(s, self.i)
             if more:
                 self.i = more.end()
-                return [("edit", m.group(0), more.group(0), quoted)]
-            self.i += 3 * s.startswith(("[@]", "[*]"), self.i)                  # in zsh they mean the whole list
+                return [("edit", m.group(0), more.group(0), quoted, "")]
+            whole = "[@]" if s.startswith(("[@]", "[*]"), self.i) else None             # in zsh they mean the whole list
+            self.i += 3 * bool(whole)
+            if s.startswith("[", self.i) and not whole:                 # "$x[1]": for zsh an element of it, for others the text and then a [1]
+                at = ELEMENT.match(s, self.i)
+                self.i = at.end() if at else self.i
+                return [("bare", m.group(0), at.group(0) if at else "", quoted)]
             if re.compile(r"\\\n\w").match(s, self.i):
                 self.fail("a name goes on in the next line")
-            return [("var", m.group(0), None, quoted) + (True,) * (not quoted and s[self.i:self.i + 1] in ("{", ",", "}"))]
+            return [("var", m.group(0), whole, quoted) + (True,) * (not quoted and s[self.i:self.i + 1] in ("{", ",", "}"))]
         m = FLAGGED.match(s, i + 1) if not quoted else None
         if m:
             self.i = m.end()
@@ -644,18 +663,21 @@ class Lexer:
         if m is None:
             self.fail("a quote is never closed")
         self.i = m.end()
-        return unescape(m.group(1))
+        text, ends, after = unescape(m.group(1)).partition("\0")
+        if "\\x{" in m.group(1) or ends and (after or not ENDED.match(self.s, self.i)):
+            self.fail("not every shell reads a \\0 or \\x{ in it alike")
+        return text
 
 
 def unescape(text, zero=False):
     """Characters written as \\x72, \\162 or \\n, the way $'…' and printf read them. `zero`: \\0162 is an r, as in a %b."""
     def character(m):
-        code = m.group(1) or m.group(2)
+        code = m.group(1) or m.group(2) and m.group(2)[1:]
         if code or m.group(3):
             value = int(code, 16) if code else int(m.group(3), 8) & 0xFF
             return chr(value) if value < 0x110000 else "\ufffd"
         return chr(ord(m.group(4)) & 0x1F) if m.group(4) else ESCAPES.get(m.group(5), "\\" + m.group(5))
-    return re.sub(r"\\(?:x([0-9a-fA-F]{1,2})|[uU]([0-9a-fA-F]{1,8})|%s([0-7]{1,3})|c(.)|(.))" % ("0?" * zero), character, text, flags=re.S)
+    return re.sub(r"\\(?:x([0-9a-fA-F]{1,2})|(u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8})|%s([0-7]{1,3})|c(.)|(.))" % ("0?" * zero), character, text, flags=re.S)
 
 
 def nested(text, within=None):
@@ -801,7 +823,7 @@ def marks_of(parts):
 
 def longer_names(word):
     """Braces come before variables: $x{a,b} is $xa $xb. Nobody knows what is in a variable whose name grew like that."""
-    return [("var", "", None, False) if p[4:] and unquoted(after) and re.match(r"\w", after[1]) else p
+    return [("var", "", None, False) if p[0] == "var" and p[4:] and unquoted(after) and re.match(r"\w", after[1]) else p
             for p, after in zip(word, word[1:] + [("lit", "", False)])]
 
 
@@ -835,14 +857,19 @@ def sequence(text):
 
 
 def assignment(word):
-    """What matched NAME=, NAME+= or NAME[key]= at the front of a word, and the parts of the value; else None."""
-    text = ""
+    """What matched NAME=, NAME+= or NAME[key]= at the front of a word, the parts of the value, and those of the key that are no plain text; else
+    None. In the match, these are a …"""
+    text, key = "", []
     for k, p in enumerate(word):
+        if k and p[0] != "lit" and "[" in text:
+            key.append(p)                         # map[$x]=…
+            text += HOLE
+            continue
         if p[0] != "lit" or (k == 0 and p[2]):
             return None
         m = ASSIGN.match(text + p[1])
         if m and not p[2]:
-            return m, [("lit", (text + p[1])[m.end():], False)] + list(word[k + 1:])
+            return m, [("lit", (text + p[1])[m.end():], False)] + list(word[k + 1:]), key
         text += p[1]
         if not re.match(r"[A-Za-z_][A-Za-z0-9_]*(?:\[|$)", text):
             return None
@@ -860,13 +887,13 @@ def first_word(out, begin):
 def begins_command(out):
     """After these tokens, would the next word be the name of a program?"""
     k = len(out)
-    while k and out[k - 1][0] == "word" and literal(out[k - 1][1]) in KEYWORDS:
+    while k and out[k - 1][0] == "word" and literal(out[k - 1][1]) in RESERVED:
         k -= 1
         if len(out) - k > 99:
             raise Unreadable("a row of keywords is too long")
     if k > 1 and out[k - 1][0] == out[k - 2][0] == "word" and literal(out[k - 2][1]) == "function":            # function NAME {
         return True
-    return not k or out[k - 1][0] in ("test", "sum") or out[k - 1][0] == "op" and out[k - 1][1] not in REDIRECTS | {"<<<"}
+    return not k or out[k - 1][0] in ("test", "sum") or out[k - 1][0] == "op" and out[k - 1][1] not in TAKES_WORD
 
 
 def group_end(tokens, k):
@@ -896,7 +923,7 @@ def group_end(tokens, k):
                 return n + 1
         if kind == "op" and (word == "in" or word in NEXT and opened[-1:] == ["case"]):
             pattern = 0
-        begins = kind == "op" and value not in REDIRECTS | {"<<<"} or word in KEYWORDS or word in CLOSERS or name       # function NAME {
+        begins = kind == "op" and value not in TAKES_WORD or word in RESERVED or name       # function NAME {
         name = word == "function"
     return len(tokens)
 

@@ -17,14 +17,14 @@ import urllib.parse
 from . import detect, places, project, repository, seen, settings
 from .commands import Commands
 from .common import Pattern, cause, clean, digest, is_within, read_text, strings_in
-from .context import LEVEL, SEVERE, Decision, Finding, nice_path, opaque, source_name
+from .context import LEVEL, SEVERE, Decision, Finding, nice_path, opaque, short, source_name
 from .files import guard_starts
 from .inline import Inline
 from .network import Network
 from .policy import match_host
 from .records import command_key
 from .scripts import Scripts
-from .shell import HOLE, Arg
+from .shell import HOLE, NOWHERE, Arg
 from .tools import LATER, Tools
 
 READ_TOOLS = {"Read", "NotebookRead"}
@@ -43,10 +43,15 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
         self.reader = None
         self.secrets_read, self.sends, self.pages = [], [], []
         self.lent = []                               # those of secrets_read that a program only got its variables from, or one line
+        self.sent_files = []         # hosts that get files whose names stand in the command, and nothing else
         self.sent = set()            # of what is used, the pages that data goes to, or whose code will run; hosts are in `sends`
         # What this same command did before it gets to run something: the text of files it wrote, where the
         # files it copied and the folders it cloned came from, and whether it unpacked anything. `made`: new files that are copies.
-        self.drafts, self.copies, self.cloned, self.unpacks, self.made = {}, {}, {}, False, set()
+        self.drafts, self.copies, self.cloned, self.downloads, self.unpacks, self.made = {}, {}, {}, {}, False, set()
+        self.edits, self.made_from = {}, {}         # what it puts into files that are there already, and which of the drafts are such a file
+        self.wrote = ctx.session.get("wrote", {})    # where the files of earlier calls came from
+        # Where the text of a draft came from, those that are only added to, those that code writes, and the folders into which more may come.
+        self.origins, self.kept, self.by_code, self.fills = {}, set(), set(), {}
         self.folders = []             # those that this command makes
         self.judged_env, self.loaded = set(), []         # and the .env files whose variables the shell has, or a program that it starts
         self.only_denials = False
@@ -61,11 +66,11 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
         if not any(f.rule == rule and f.why == why for f in self.d.findings):
             self.d.findings.append(Finding(level, rule, why, key, fix, settle))
 
-    def ask_command(self, rule, why, fix=""):
+    def ask_command(self, rule, why, fix="", settle=None):
         """An ask that a person may settle for this exact command."""
         fixed = self.command is not None and self.reader is not None and \
             not any(a.dynamic for r in self.reader.runs for a in r.args)
-        self.add("ask", rule, why, command_key(self.command) if fixed else None, fix)
+        self.add("ask", rule, why, command_key(self.command) if fixed else None, fix, settle)
 
     def use(self, key, sent=False):
         if key not in self.d.uses:
@@ -76,6 +81,9 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
     def finish(self):
         """What the destinations, addresses and packages of this call owe to texts from outside."""
         d, ctx, dictated = self.d, self.ctx, self.dictated
+        if places.LOST:
+            self.only_denials = False
+            self.add("ask", "unreadable", "This makes more links than SENTINEL follows", fix="Run it in smaller parts.")
         for key in d.uses:
             kind, _, value = key.partition(":")
             sent = kind in ("email", "package") or key in self.sent or any(h == value or h and h.startswith(value + "/") for h in self.sends)
@@ -296,7 +304,8 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
         path = str(path)
         if path == "~" or path.startswith("~/"):
             path = self.ctx.home + path[1:]
-        return os.path.normpath(os.path.join(cwd or self.at[-1] or self.ctx.cwd, path))
+        path = os.path.join(cwd or self.at[-1] or self.ctx.cwd, path)
+        return places.straight(path) if self.command is not None and "/../" in path + "/" else os.path.normpath(path)
 
     def meant(self, path):
         """Every file that code can mean by this name."""
@@ -327,7 +336,8 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
             self.add("deny", "secret-store", "%s holds credentials" % clean(shown, 90),
                      fix="No task needs the agent to read it; ask the user to run that step.")
         else:
-            self.add("ask", "secret-file", "%s usually holds secrets" % clean(shown, 90), "path:" + shown, settle="secret-file " + path)
+            self.add("ask", "secret-file", "%s usually holds secrets" % clean(shown, 90), "path:" + shown,
+                     settle="secret-file " + " ".join(places.ends(path)))
 
     def write_path(self, path, content="", creating_ok=True, gone="", whole=False, outside=True):
         """`gone`: text the write removes. `whole`: it replaces all of the file. `outside`: ask when it is not in the project."""
@@ -335,7 +345,7 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
             return
         ctx, p = self.ctx, self.absolute(path)
         shown = clean(nice_path(p, ctx), 90)
-        forms = places.both_forms(p)
+        forms = places.forms(p)
         if self.is_guard(p):
             return self.add("deny", "self-tamper", "%s is part of SENTINEL. The agent it guards may not change it" % shown,
                             fix="A person can edit it outside the agent.")
@@ -354,12 +364,14 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
         if kind == "store":
             return self.add("deny", "secret-store", "%s holds credentials" % shown)
         if kind == "file" and not (creating_ok and not os.path.lexists(p)):
-            self.add("ask", "secret-file", "%s usually holds secrets, and this changes it" % shown, "path:" + nice_path(p, ctx), settle="secret-file change " + p)
+            self.add("ask", "secret-file", "%s usually holds secrets, and this changes it" % shown, "path:" + nice_path(p, ctx), 
+                     settle="secret-file change " + " ".join(places.ends(p)))
         elif token and (npmrc or kind != "file"):
             self.add("ask", "hardcoded-secret", "This writes a credential (%s) into %s" % (token, shown),
                      fix="Keep it in the environment or a secret manager.")
-        if outside and not places.lies(p, self.writable()):
-            self.add("ask", "path-outside", "%s is outside the project" % shown, "path:" + nice_path(p, ctx), settle="path-outside " + p)
+        there = places.stray(p, self.writable()) if outside else None
+        if there and (p.startswith(NOWHERE) or not there.startswith(NOWHERE)):              # not for a link that leads nobody knows where
+            self.add("ask", "path-outside", "%s is outside the project" % clean(short(there, ctx), 90), "path:" + short(there, ctx), settle="path-outside " + there)
         if content and seen.gave_orders(ctx.session) and (not PROSE.search(p) or os.path.basename(p).lower() in project.MANIFESTS):
             self.planted(p, shown, content)
         return None
@@ -440,11 +452,15 @@ class Rules(Commands, Network, Scripts, Inline, Tools):
 
 def decide(tool, args, ctx):
     rules = Rules(ctx)
-    places.LINKS.clear()
-    places.MOVED.clear()
+    places.MADE.clear()
+    places.LOST.clear()
     try:
-        return rules.check(tool, args)
+        found = rules.check(tool, args)
+        found.leaves = rules.leaves()
+        return found
     except Exception as exc:         # it took too long, or the rules have a mistake: what was found until then still counts
         rules.only_denials = False
         rules.add("ask", "unreadable", "SENTINEL could not check all of this call (%s)" % cause(exc))
         return rules.finish()
+    finally:
+        places.MADE.clear()

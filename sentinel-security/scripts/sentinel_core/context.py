@@ -44,10 +44,11 @@ class Finding:
 class Decision:
     """The strictest finding wins. `attack` is set when a text from outside is behind the call:
     {"keys": what it named, "source": where it was read, "missed": whether nothing was marked when it was read}.
-    `control`: the commands of SENTINEL in it that would change something, each with its words and whether it stands alone."""
+    `control`: the commands of SENTINEL in it that would change something, each with its words and whether it stands alone.
+    `leaves`: the files that it writes or fetches, see origins."""
 
     def __init__(self):
-        self.level, self.findings, self.uses, self.attack, self.control = "pass", [], [], None, []
+        self.level, self.findings, self.uses, self.attack, self.control, self.leaves = "pass", [], [], None, [], ({}, {})
 
     def add(self, level, rule, why, fix="", settle=None):
         """One more reason. It can make the answer stricter, never milder."""
@@ -180,7 +181,10 @@ def source_name(source):
 def nice_path(path, ctx):
     """Project-relative or ~/ form, stable across machines and wherever in the project the agent was started. Of a link, the
     place it leads to: that is what gets read or changed, so a person has to see it, and their yes is for that."""
-    path = places.both_forms(path)[-1]
+    return short(places.ends(path)[-1], ctx)
+
+
+def short(path, ctx):
     if is_within(path, ctx.root):
         return "./" + os.path.relpath(path, ctx.root) if path != ctx.root else "."
     if is_within(path, ctx.home):
@@ -228,7 +232,7 @@ def own_call(run, cli, cwds):
         path = args.pop(0).text
     if run.dynamic or os.path.basename(path) != "sentinel.py":
         return None
-    return args if any(places.both_forms(os.path.join(c or "/", path))[-1] == cli for c in cwds) else None
+    return args if any(places.ends(os.path.join(c or "/", path)) == [cli] for c in cwds) else None
 
 
 def started(run, cli, cwds):
@@ -246,8 +250,7 @@ def started(run, cli, cwds):
         files, words = [a for r in run.feeds() for a in r.args] + run.reads, [a for a in run.args if not a.text.startswith("-")]
     else:
         files, words = given[:1], given[1:]
-    for path in {os.path.join(f, t) for a in files for t in a.texts if t and "\0" not in t for f in folders}:
-        path = places.both_forms(path)[-1]
+    for path in {p for a in files for t in a.texts if t and "\0" not in t for f in folders for p in places.ends(os.path.join(f, t))}:
         beside = os.path.join(os.path.dirname(path), "sentinel_core", "cli.py")
         if path == cli or os.path.isfile(beside) or os.path.basename(path) == "sentinel.py" and not os.path.lexists(path):
             return words

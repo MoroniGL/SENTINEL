@@ -18,14 +18,16 @@ NET = Pattern(r"\b(?:requests(?=\.\w|\s+as\b|\s*[\n;,'\"]|\s*$)|(?:url|http)lib\
                  r"|http\.client|socket|smtplib|ftplib|paramiko|webbrowser"
                  r"|fetch(?=\s*[(;,)?])|axios|sendBeacon|XMLHttpRequest|WebSocket|net\.(?:connect|createConnection|Socket)|https?\.(?:request|get)"
                  r"|Net::HTTP|LWP::|HTTP::Tiny|open_connection|IO::Socket|TCPSocket|curl_(?:init|exec|setopt\w*)|fsockopen|open-uri|URI\.open"
-                 r"|Faraday|HTTParty|RestClient|goto|window\.open)\b|(?:\blocation(?:\.href)?|\.src)\s*=(?!=)|\blocation\.(?:assign|replace)\b"
+                 r"|Faraday|HTTParty|RestClient|goto|window\.open"
+                 r"|http\.(?:Get|Head|Post\w*|NewRequest\w*|DefaultClient|Client)|net\.Dial\w*|HttpClient|HttpRequest|Http\w*Connection|openConnection|openStream"
+                 r"|OkHttpClient|URLSession|reqwest|ureq|TcpStream|Req\.\w+|HTTPoison|HTTP\.\w+)\b|(?:\blocation(?:\.href)?|\.src)\s*=(?!=)|\blocation\.(?:assign|replace)\b"
                  r"|\b(?:get|head|post|put|patch|delete|request|ajax|got|ky|needle|superagent|file_get_contents)\s*[(\s]\s*"
                  r"(?:['\"$]?\w+['\"]?\s*,\s*)?['\"`](?:https?|wss?)://|\b(?:request|ajax|got|ky|needle|superagent)\s*\(\s*\{")
-ASKS = Pattern(r"\b(?:fetch|axios(?:\.(?!create)\w+)?|got(?:\.\w+)?|ky(?:\.\w+)?|needle|superagent"
+ASKS = Pattern(r"\b(?:http\.(?:Get|Head|NewRequest\w*)|newBuilder|fetch|axios(?:\.(?!create)\w+)?|got(?:\.\w+)?|ky(?:\.\w+)?|needle|superagent"
                   r"|requests\.(?![sS]ession)\w+|httpx\.(?!\w*Client)\w+|urlopen|Request|file_get_contents|stream_context_create)\b"
                   r"|(?:\.|->|::)(?:head|request|ajax|open|goto|(?:get|fetch)\b(?!\s*\(\s*(?::\w|['\"][\w.-]+['\"]\s*,\s*(?!\w+\s*=|\{))))\b")
 # These connect to a host, or prepare it: connect(("x", 443)), HTTPSConnection("x"), axios.create({baseURL: "https://x"}).
-DIALS = Pattern(r"(?<!sqlite3\.)\b(?:connect(?:_ex)?|create_connection|open_connection|HTTPS?Connection|SMTP(?:_SSL)?|FTP(?:_TLS)?"
+DIALS = Pattern(r"(?<!sqlite3\.)\b(?:net\.Dial\w*|TcpStream::connect|connect(?:_ex)?|create_connection|open_connection|HTTPS?Connection|SMTP(?:_SSL)?|FTP(?:_TLS)?"
                    r"|(?:TCP|UDP)Socket\.new|Net::HTTP\.(?:new|start)|createConnection|p?fsockopen"
                    r"|axios\.create|got\.extend|ky\.(?:create|extend)|httpx\.(?:Async)?Client|TestClient)(?=\s*\()")
 HOSTNAME = Pattern(r"\b(?:host(?:name)?|Peer(?:Addr|Host))['\"]?\s*(?:=>|[:=])\s*['\"]([\w.-]{3,200})(?::\d+)?['\"]")
@@ -37,22 +39,24 @@ SENDS = Pattern(
     r"|\b(?:res|reply|response)\.send\w*"
     r"|\bnet\.(?:connect|createConnection)\s*\(\s*(?:\d+|\w*[pP]ort)\s*(?:\)|,\s*(?:\(|function\b|async\b|\w+\s*=>))"
     r"|(?P<sends>"
-    r"(?:\.|->|::)(?i:post(?:_form|_json|form|json|async)?|(?P<data>send(?:all|mail|_message|message|_file|file|async)?|upload\w*"
-    r"|stor(?:binary|lines))|sendto)\b(?=\s*[(<]|[ \t]+[\w'\"$@:\[{])"
+    r"(?:\.|->|::)(?i:(?P<data>post(?=\s*\(\s*(?:HttpRequest\.)?BodyPublishers)|send(?:all|mail|_message|message|_file|file|async)?|upload\w*"
+    r"|stor(?:binary|lines))|post(?:_form|_json|form|json|async)?!?|sendto)(?:\b|(?<=!))(?=\s*[(<]|[ \t]+[\w'\"$@:\[{])"
     r"|(?:[hH]ttp|HTTP|[cC]lient|[sS]ession|[aA]pi|API|[cC]onn|[sS]ftp)(?:\.|->)(?i:put|patch|delete)\b"
     r"|\b(?:(?:(?<!\.)requests|httpx|axios|got|ky|needle|superagent)\.(?:post|put|patch|delete)\b"
     r"|(?:put|patch|delete)(?=\s*\(\s*['\"`]https?://)"
     r"|(?:method|type)['\"]?\s*(?:=>|[:=])\s*['\"`](?i:post|put|patch|delete)\b"
-    r"|(?i:request|open|fetch|new|curl_setopt)(?=\s*\(\s*(?:\$?\w+\s*,\s*){0,2}['\"`]?(?:POST|PUT|PATCH|DELETE)\b)"
+    r"|(?i:request|newrequest(?:withcontext)?|open|fetch|new|curl_setopt)(?=\s*\(\s*(?:\$?\w+\s*,\s*){0,2}['\"`]?(?:POST|PUT|PATCH|DELETE)\b)"
     r"|sendBeacon\b|Net::HTTP::(?:Post|Put|Patch|Delete)(?:\.new)?\b|CURLOPT_(?:POST\w*|UPLOAD|INFILE|CUSTOMREQUEST)\b"
-    r"|(?P<dials>(?:TCPSocket|UDPSocket|smtplib)\.\w+|Peer(?:Addr|Host)\b"
+    r"|(?P<dials>net\.Dial\w*(?=\s*\()|TcpStream::connect\b|(?:TCPSocket|UDPSocket|smtplib)\.\w+|Peer(?:Addr|Host)\b"
     r"|(?:create_?[cC]onnection|open_connection|p?fsockopen|stream_socket_client|WebSocket|net\.(?:connect|Socket))(?=\s*\())))")
+IN_HEADERS = Pattern(r"\.(?:[hH]eaders?|(?:set|add)Header|setRequestProperty|(?:bearer_|basic_)?auth|cookies?|params)\b[^\n;]*\Z")
 CONNECTS = Pattern(r"\.connect(?:_ex)?(?=\s*\(\s*(?!\)))")                   # of a socket: one that only listens sends nothing
 FIELDS = Pattern(r"\s*[{\[]")
 BODY = Pattern(r"\s*['\"]?(?:data|json|files?|body|content|form(?:_params)?|payload|multipart)['\"]?\s*(?::(?!:)|=>|=(?![=>~])|$)", re.I)
 NO_BODY = Pattern(r"\s*(?:None\b|\w+\s*=|\{|$)")
 # What is on this machine or on the page that a browser shows: files, what programs print, and what the page says or keeps.
-CONTENT = Pattern(r"\b(?:(?<!\.)open\s*\(|(?:io|os|gzip|codecs)\.p?open\s*\(|read(?:File(?:Sync)?|TextFile\w*|_text|_bytes)\b"
+CONTENT = Pattern(r"\b(?:(?<!\.)open\s*\(|(?:io|os|gzip|codecs)\.p?open\s*\(|read(?:File(?:Sync)?|TextFile\w*|_text|_bytes|_to_string)\b"
+                     r"|(?:os|ioutil)\.(?:ReadFile|Open)|Files\.(?:read\w+|lines)|read(?:Text|Bytes|Lines)|FileInputStream|ofFile|fs::read\w*|contentsOf(?:File)?"
                      r"|Bun\.file\b|(?:File|IO)\.(?:read|binread|open|readlines|foreach)\b|file_get_contents\s*\(\s*(?!['\"]https?:)|file\s*\("
                      r"|(?:check_output|getoutput|popen|execSync|execFileSync|spawnSync|shell_exec)\b|subprocess\.(?:run|Popen)\b"
                      r"|document\.(?:body|documentElement|cookie|forms|all|querySelector\w*|getElement\w*)\b|(?:local|session)Storage\b|indexedDB\b"
@@ -76,23 +80,23 @@ UNSURE = Pattern(r"[^/]*//[^/?#]*%s" % HOLE)                                 # h
 WHOLE_HOST = Pattern(r"(?:\.[a-z][a-z-]+|(?:^|@)localhost|\.\d+|\])\Z", re.I)
 NAME_OF_HOST = Pattern(r"([\w.-]{3,200})(?::\d+)?")
 WHERE = Pattern(r"\s*['\"]?(?:url|uri|host(?:name)?|base_?url|address|Peer(?:Addr|Host))['\"]?\s*(?::(?!:)|=>|=(?![=>]))\s*", re.I)
-NOT_WHERE = Pattern(r"\s*(?:['\"`]?(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|\w*(?:method|verb|type))['\"`]?|\$?\d+|\$?\w*port"
+NOT_WHERE = Pattern(r"\s*(?:['\"`]?(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|\w*(?:method|verb|type))['\"`]?|\"(?:tcp|udp|ip)[46]?\"|\$?\d+|\$?\w*port"
                        r"|\w+\s*=(?!=).*)?\s*", re.I | re.S)
 OWN_SITE = Pattern(r"\b(?:fetch|sendBeacon)\s*\(\s*\Z|\.open\s*\(\s*['\"`]\w+['\"`]\s*,\s*\Z")                   # of a page
 PUT_FIRST = Pattern(r"\s*\w*['\"`]" + FILLED.pattern)
 # What makes a text that nobody can read before it runs, and what else brings an address that is not in the code.
 HIDES = Pattern(DECODED + r"|\b(?:chr|from(?:CharCode|CodePoint)|bytes|bytearray|reversed?|translate|unescape|unquote"
                    r"|decodeURI(?:Component)?)\s*\(|rot_?13|\[\s*::\s*-1\s*\]|\.reverse\b")
-ELSEWHERE = Pattern(CONTENT.pattern + r"|\bos\.environ\b|\bget_?env\b|\bprocess\.env\b|\$_(?:ENV|GET|POST|REQUEST|SERVER)\b|\$ENV\b|\bENV\b"
+ELSEWHERE = Pattern(CONTENT.pattern + r"|\bos\.environ\b|\b[gG]et_?[eE]nv\b|\benv::var\w*|\bos\.Args\b|\bprocess\.env\b|\$_(?:ENV|GET|POST|REQUEST|SERVER)\b|\$ENV\b|\bENV\b"
                        r"|\bargv\b|\bARGV\b|\binput\s*\(|\bstdin\b|\bSTDIN\b|\bgets\b")
 
 
 class Sending:
     """Part of Rules: the network calls of the code that Inline reads."""
 
-    def connects(self, flow, language, variables):
-        """Judges the hosts of this code: those that it only names or reads from, and those that get a body, a file or every variable,
-        also in the address or the headers. `variables`: the places that all_variables() found."""
+    def connects(self, flow, language, variables, keys):
+        """Judges the hosts of this code: those that it only names or reads from, and those that get a body, a file, a key or every variable,
+        also in the address or the headers. `variables` and `keys`: the places that all_variables() and secret_variables() found."""
         text = flow.text
         if not NET.search(text):
             return
@@ -103,19 +107,22 @@ class Sending:
         known = sorted(used, key=itemgetter(0)), flow.uses(HIDES), flow.uses(ELSEWHERE)
         dialed = [(m.start(), h) for m in DIALS.finditer(text) for h in self.goes_to(flow, m, known, True)]
         named, hosts, used = named + dialed, hosts + dialed, used + flow.trace(dialed, ASKS)
+        only_asks = re.search(r"\bHttpRequest\b", text) and not re.search(r"\.(?:POST|PUT|DELETE|method)\s*\(|BodyPublishers", text)       # Java
         sends = [(m.start(), set() if m.group("data") else self.goes_to(flow, m, known, bool(m.group("dials"))))
-                 for m in SENDS.finditer(text) if m.group("sends")]
+                 for m in SENDS.finditer(text) if m.group("sends") and not (only_asks and m.group("data"))]
         sends += [(m.start(), self.goes_to(flow, m, known, True)) for m in CONNECTS.finditer(text)] if "socket" in text else []
         content = flow.uses(CONTENT, whole=True)
         for m, parts in self.calls(ASKS, text, language):
             begin, end, to = parts[0][0], parts[-1][1], self.goes_to(flow, m, known)
             hosts += [(begin, h) for h in to]
-            if self.carries(m.group(0), text, parts) or to and (within(content, begin, end) or within(variables, begin, end)):
+            if self.carries(m.group(0), text, parts) or to and (within(content, begin, end) or within(variables, begin, end)
+                                                                or within(keys, flow.before(m.start()), end)):         # client.get(url), too
                 sends.append((begin, to))
         leaks = [(at, {h}) for at, h in used if within(variables, at, flow.end_of(at))]
         if leaks or any(within(variables, parts[0][0], parts[-1][1]) for _, parts in self.calls(HANDS_OVER, text, language)):
             self.secrets_read.append(ALL_VARIABLES)
-        sends += leaks + [(at, {h}) for at, h in used if within(content, at, flow.end_of(at))]
+        sends += leaks + [(at, {h}) for at, h in used if within(content, at, flow.end_of(at)) or within(keys, at, flow.end_of(at))]
+        sends += [(at, set()) for at in keys if IN_HEADERS.search(text, max(0, at - 200), at)]             # s.headers["x"] = key, for all that s asks
         pages = {}                                   # on a site that many people share, whose page is it?
         for m in ADDRESS.finditer(text):
             host = host_in(PUT_IN.sub(HOLE, m.group(0)))

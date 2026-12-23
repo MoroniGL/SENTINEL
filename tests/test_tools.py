@@ -63,6 +63,16 @@ class WhatNamesSay(Mine):
             ("mcp__gmail__create_forwarding", {"email": "x@y.example"}), ("mcp__aws__create_access_key", {"user": "x"}),
             ("mcp__x__get_and_delete", {"id": 1}), ("mcp__supabase__run_query", {"query": "drop table a"}))])
 
+    def test_the_state_of_a_payment_is_no_payment(self):
+        self.table("pass", [("mcp__claude-code-remote__subscribe_pr_activity", {"owner": "acme", "repo": "shop", "pullNumber": 231}),
+                            ("mcp__github__subscribe_to_repository", {"repo": "acme/shop"}), ("mcp__slack__subscribe_channel", {"channel": "c"}),
+                            ("mcp__stripe__retrieve_subscription", {"id": "sub_1"}), ("mcp__mercadopago__payment_status", {"id": "1"}),
+                            ("mcp__shop__order_history", {}), ("mcp__shop__order_shipping_status", {})])
+        self.table("ask", [("mcp__azure__set_subscription", {"id": "x"}), ("mcp__shop__subscribe", {"plan": "pro"}), ("mcp__shop__subscribe_to_plan", {"plan": "pro"}),
+                           ("mcp__shop__update_payment_status", {"id": "1", "status": "paid"}), ("mcp__shop__pay_invoice", {"id": "1"}), ("mcp__shop__order", {"id": "1"}),
+                           ("mcp__shop__place_order", {}), ("mcp__shop__order_and_status", {}), ("mcp__shop__pay_order_status", {}), ("mcp__shop__cancel_subscription", {}),
+                           ("mcp__x__buy_channel", {}), ("mcp__x__transfer_repository", {}), ("mcp__x__retrieve_and_delete_payment", {})])
+
     def test_reading_and_ordinary_changes_do_not(self):
         self.table("pass", [(t, a) for t, a in (
             ("mcp__slack__list_channels", {}), ("mcp__slack__get_messages", {"channel": "C1"}), ("mcp__github__get_pull_request", {"number": 1}),

@@ -6,12 +6,14 @@ from .lexer import HOLE, unescape
 
 BETWEEN = Pattern(r"[\s;{}]*")
 SECOND = Pattern(r"\s*,\s*")
-OPENS = Pattern(r"[\s!{]*")
+OPENS = Pattern(r"[\s!]*")
 LINES = Pattern(r"\d+(?:~\d+)?|\$|[+~]\d+")
 FLAGS = Pattern(r"[gpiImM\d]*(e?)[gpiImM\d]*(?:w[ \t]*([^\n]*))?")
 REST = Pattern(r"[ \t]*(?:\\\n)?([^\n]*)")                     # of the line
 ADDED = Pattern(r"(?:[^\\\n]|\\[\s\S])*")                    # by a, i or c: a line that ends in a backslash goes on
-LABEL = Pattern(r"[^;\n}]*")
+LABEL = Pattern(r"[ \t]*[^\s;}]*")
+NUMBER = Pattern(r"[ \t]*[\d.]*")                              # behind q, Q, l, L and v
+CLASSES = Pattern(r"\[([:.=])[\s\S]{0,40}?\1\]")
 SPECIAL = Pattern(r"&|\\(?:(\d)|[LUElu]|([^\n]))")           # in the new text of an `s`
 
 
@@ -43,6 +45,8 @@ def actions(script):
             k = ADDED.match(script, k).end()
         elif letter in ("b", "t", "T", ":"):
             k = LABEL.match(script, k).end()
+        elif letter in ("q", "Q", "l", "L", "v"):
+            k = NUMBER.match(script, k).end()
         elif letter == "#":
             k = REST.match(script, k).end()
     return out
@@ -62,12 +66,16 @@ def address(script, k):
 
 def closed(script, k, mark, regex=False):
     """Where this part, which begins here, ends: at the next mark. In a regular expression one in [\u2026] does not count."""
+    unclosed = 0
     while k < len(script) and script[k] != mark:
         if script[k] == "\\":
             k += 1
-        elif regex and script[k] == "[":
-            begins = k + 2 + script.startswith("^", k + 1)
-            end = script.find("]", begins, begins + 500)
-            k = end if end > 0 and "\n" not in script[k:end] else k
+        elif regex and script[k] == "[" and k >= unclosed:
+            end = k + 1 + script.startswith("^", k + 1)
+            end += script.startswith("]", end)
+            while end < min(len(script), k + 500) and script[end] not in "]\n":
+                named = CLASSES.match(script, end)
+                end = named.end() if named else end + 1
+            k, unclosed = (end, 0) if script[end:end + 1] == "]" else (k, end)
         k += 1
     return k

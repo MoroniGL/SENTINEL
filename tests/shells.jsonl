@@ -1,5 +1,6 @@
 # Harmless scripts, and what real shells ran of them: the words that `mark` was given, by shell (bash 5.2 and 3.2.48, zsh 5.9, dash 0.5.12,
-# mksh 59, ksh 93u+m, busybox 1.36), with a * for a pattern. "asks": SENTINEL says that it cannot read this for sure, so a person decides.
+# mksh 59, ksh 93u+m, busybox 1.36), with a * for a pattern. "asks": SENTINEL says that it cannot read this for sure, so a person decides. "unsure":
+# it says so of the words that `mark` gets. "in": "sh": measured with the shells that may know no lists and no `declare`.
 {"script": "echo ${x:-{}; mark 1; echo }", "ran": {"bash, bash 3.2, dash, mksh, ksh, busybox": ["1"]}, "asks": true}
 {"script": "echo ${ mark 1; }", "ran": {"mksh, ksh": ["1"]}, "asks": true}
 {"script": "echo ${|mark 1; }", "ran": {"mksh": ["1"]}, "asks": true}
@@ -146,7 +147,7 @@
 {"script": "a=1 mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
 {"script": "a+=1 mark 1", "ran": {"bash, bash 3.2, zsh, mksh, ksh": ["1"]}}
 {"script": "a[0]=1 mark 1", "ran": {"bash, bash 3.2, mksh, ksh": ["1"]}}
-{"script": "a[$(mark 2)]=1 mark 1", "ran": {"bash, bash 3.2": ["1"], "zsh, dash, busybox": ["2"], "mksh, ksh": ["1", "2"]}, "asks": true}
+{"script": "a[$(mark 2)]=1 mark 1", "ran": {"bash, bash 3.2": ["1"], "zsh, dash, busybox": ["2"], "mksh, ksh": ["1", "2"]}}
 {"script": "a[ 0 ]=1 mark 1", "ran": {"bash, bash 3.2, mksh, ksh": ["1"]}, "asks": true}
 {"script": "[ a ] && mark 1", "ran": {"bash, bash 3.2, zsh, dash, mksh, ksh, busybox": ["1"]}}
 {"script": "[[ a ]] && mark 1", "ran": {"bash, bash 3.2, zsh, mksh, ksh, busybox": ["1"]}}
@@ -382,3 +383,106 @@
 {"script": "echo @(a()) b; mark 1", "ran": {"mksh, ksh": ["1"]}}
 {"script": "mark x@(1())", "ran": {"mksh, ksh": ["x*"]}}
 {"script": "mark x@(1)y", "ran": {"mksh, ksh": ["x*y"]}}
+{"script": "x=ab; mark ${x-''}/", "ran": {"bash, bash 3.2, zsh": ["ab/"]}}
+{"script": "mark ${x-' a b '}", "ran": {"bash, bash 3.2, zsh": [" a b "]}}
+{"script": "mark \"${@:-2}\"", "ran": {"bash, bash 3.2, zsh": ["2"]}}
+{"script": "x=(a b); mark $x", "ran": {"bash, bash 3.2": ["a"], "zsh": ["a b"]}}
+{"script": "x=(a b); mark \"$x\"", "ran": {"bash, bash 3.2": ["a"], "zsh": ["a b"]}}
+{"script": "x=(a b); mark ${x}c", "ran": {"bash, bash 3.2": ["ac"], "zsh": ["a bc"]}}
+{"script": "x=(a b); mark \"${x[*]}\"", "ran": {"bash, bash 3.2, zsh": ["a b"]}}
+{"script": "x=(a b); mark r${x[@]}s", "ran": {"bash, bash 3.2, zsh": ["ra bs"]}}
+{"script": "x=(ka kb); mark \"${x[@]#k}\"", "ran": {"bash, bash 3.2, zsh": ["a b"]}}
+{"script": "x=(ka kb); mark \"${x[*]#k}\"", "ran": {"bash, bash 3.2": ["a b"], "zsh": ["a kb"]}}
+{"script": "x=(ka kb); mark ${x#k}", "ran": {"bash, bash 3.2": ["a"], "zsh": ["a b"]}}
+{"script": "x=(a b c); mark \"${x[@]:1}\"", "ran": {"bash, bash 3.2, zsh": ["b c"]}}
+{"script": "x=(a b c); mark \"${x[*]:1}\"", "ran": {"bash, bash 3.2, zsh": ["b c"]}}
+{"script": "x=(a b c); mark ${x:1}", "ran": {"bash, bash 3.2": [""], "zsh": ["b c"]}}
+{"script": "x=(a b c); mark \"${x[@]: -1}\"", "ran": {"bash, bash 3.2, zsh": ["c"]}}
+{"script": "x=(a b c); mark ${x[1]}", "ran": {"bash, bash 3.2": ["b"], "zsh": ["a"]}}
+{"script": "x=(a b c); mark ${x[1,2]}", "ran": {"bash, bash 3.2": ["c"], "zsh": ["a b"]}}
+{"script": "x=(a b c); mark $x[2]", "ran": {"bash, bash 3.2": ["a[2]"], "zsh": ["b"]}}
+{"script": "x=abc; mark $x[2]", "ran": {"bash, bash 3.2": ["abc[2]"], "zsh": ["b"]}}
+{"script": "x=abc; mark \"$x[2]\"", "ran": {"bash, bash 3.2": ["abc[2]"], "zsh": ["b"]}}
+{"script": "x=; mark a$x[1]b", "ran": {"bash, bash 3.2": ["a[1]b"], "zsh": ["ab"]}}
+{"script": "x=ab; mark ${x[0]} ${x[1]}", "ran": {"bash, bash 3.2": ["ab"], "zsh": ["a"]}}
+{"script": "x[2]=a; mark \"${x[@]:1}\"", "ran": {"bash, bash 3.2, zsh": ["a"]}}
+{"script": "x[2]=a; mark r$x", "ran": {"bash, bash 3.2": ["r"], "zsh": ["r a"]}}
+{"script": "x[2]=a; mark r\"${x[@]}\"", "ran": {"bash, bash 3.2": ["ra"], "zsh": ["r a"]}}
+{"script": "x[1]=b; x=a; mark \"${x[@]}\"", "ran": {"bash, bash 3.2": ["a b"], "zsh": ["a"]}}
+{"script": "x[1]=b; for x in a; do mark \"${x[@]}\"; done", "ran": {"bash, bash 3.2": ["a b"], "zsh": ["a"]}}
+{"script": "x=(a b c); x[1]=d; mark $x", "ran": {"bash, bash 3.2": ["a"], "zsh": ["d b c"]}}
+{"script": "x=(a b c); x[1]=d; mark \"${x[@]}\"", "ran": {"bash, bash 3.2": ["a d c"], "zsh": ["d b c"]}}
+{"script": "x=(a b); x[1]+=c; mark \"${x[@]}\"", "ran": {"bash, bash 3.2": ["a bc"], "zsh": ["ac b"]}}
+{"script": "x=a; x[1]=b; mark \"${x[@]}\"", "ran": {"bash, bash 3.2": ["a b"], "zsh": ["b"]}}
+{"script": "x=; x[1]=ab; mark $x[2]", "ran": {"bash, bash 3.2": ["[2]"], "zsh": ["b"]}}
+{"script": "x=(a b); x+=c; mark \"${x[@]}\"", "ran": {"bash, bash 3.2": ["ac b"], "zsh": ["a b c"]}}
+{"script": "x=a; x+=(b); mark \"${x[@]}\"", "ran": {"bash, bash 3.2, zsh": ["a b"]}}
+{"script": "x=; x+=(b); mark r${x[@]}", "ran": {"bash, bash 3.2, zsh": ["r b"]}}
+{"script": "x=([2]=c [0]=a b); mark \"${x[@]}\"", "ran": {"bash, bash 3.2": ["a b c"], "zsh": []}}
+{"script": "x=([1]=a); mark r${x[@]}", "ran": {"bash, bash 3.2, zsh": ["ra"]}}
+{"script": "x=([2]=b); mark a$x", "ran": {"bash, bash 3.2": ["a"], "zsh": ["a b"]}}
+{"script": "x=([2]=b); mark a${x=c}\"${x[@]}\"", "ran": {"bash, bash 3.2": ["acc b"], "zsh": ["a b b"]}}
+{"script": "x=(a${y+b} c); mark \"${x[@]}\"", "ran": {"bash, bash 3.2, zsh": ["a c"]}}
+{"script": "x=(a b); unset 'x[0]'; mark \"${x[@]}\"", "ran": {"bash, bash 3.2": ["b"], "zsh": ["a b"]}}
+{"script": "IFS=,; x='a,b c'; mark $x", "ran": {"bash, bash 3.2": ["a b c"], "zsh": ["a,b c"]}}
+{"script": "IFS=,; x='1a,b c'; mark ${x#1}", "ran": {"bash, bash 3.2": ["a b c"], "zsh": ["a,b c"]}}
+{"script": "IFS=,; set -- 'a b' c; mark \"$*\"", "ran": {"bash, bash 3.2, zsh": ["a b,c"]}}
+{"script": "IFS=,; for x in 'a,b c'; do mark $x; done", "ran": {"bash, bash 3.2": ["a b c"], "zsh": ["a,b c"]}}
+{"script": "IFS=x; a=1x2' 3'; mark $a", "ran": {"bash, bash 3.2": ["1 2 3"], "zsh": ["1x2 3"]}}
+{"script": "IFS=; a='1 2'; mark $a", "ran": {"bash, bash 3.2, zsh": ["1 2"]}}
+{"script": "IFS=$'\\n'; a=$'1 2\\n3'; mark $a", "ran": {"bash, bash 3.2": ["1 2 3"], "zsh": ["1 2\n3"]}}
+{"script": "set a b c; mark \"${*:2}\"", "ran": {"bash, bash 3.2, zsh": ["b c"]}}
+{"script": "set a b c; mark \"${@:2}\"", "ran": {"bash, bash 3.2, zsh": ["b c"]}}
+{"script": "set a b c; mark \"${@:2:1}\"", "ran": {"bash, bash 3.2, zsh": ["b"]}}
+{"script": "set a b c; mark \"${@: -1}\"", "ran": {"bash, bash 3.2, zsh": ["c"]}}
+{"script": "set ka kb; mark \"${*#k}\"", "ran": {"bash, bash 3.2": ["a b"], "zsh": ["a kb"]}}
+{"script": "set a b; x=$@; mark $x", "ran": {"bash, bash 3.2, zsh": ["a b"]}}
+{"script": "set a b; x=$@; mark \"$x\"", "ran": {"bash, bash 3.2, zsh": ["a b"]}}
+{"script": "set a b; x=\"$@\"; mark \"$x\"", "ran": {"bash, bash 3.2, zsh": ["a b"]}}
+{"script": "x=b; mark a$x\"$@\"", "ran": {"bash, bash 3.2, zsh": ["ab"]}}
+{"script": "x=b eval 'mark $x'; mark a$x", "ran": {"bash, bash 3.2, zsh": ["b", "a"]}}
+{"script": "f() { mark a$x; }; x=b f; mark a$x", "ran": {"bash, bash 3.2, zsh": ["ab", "a"]}}
+{"script": "unset x; mark a${x/#/b}", "ran": {"bash, bash 3.2": ["a"], "zsh": ["ab"]}}
+{"script": "x=; mark a${x/#/b}", "ran": {"bash, bash 3.2, zsh": ["ab"]}}
+{"script": "x=; mark a${x/%/b}", "ran": {"bash, bash 3.2, zsh": ["ab"]}}
+{"script": "x=; mark a${x/*/b}", "ran": {"bash, zsh": ["ab"], "bash 3.2": ["a"]}, "unsure": true}
+{"script": "x=abc; mark ${x/#/r}", "ran": {"bash, bash 3.2, zsh": ["rabc"]}}
+{"script": "x=abc; mark ${x/b/&}", "ran": {"bash": ["abc"], "bash 3.2, zsh": ["a&c"]}, "unsure": true}
+{"script": "x=abc; mark ${x#[[:alpha:]]}", "ran": {"bash, bash 3.2, zsh": ["bc"]}, "unsure": true}
+{"script": "x=abc; mark ${x#[!a]}", "ran": {"bash, bash 3.2, zsh": ["abc"]}}
+{"script": "x=abc; mark ${x:1:1}", "ran": {"bash, bash 3.2, zsh": ["b"]}}
+{"script": "x=abc; mark ${x: -1}", "ran": {"bash, bash 3.2, zsh": ["c"]}}
+{"script": "x=abc; mark ${x: 1: -1}", "ran": {"bash, zsh": ["b"], "bash 3.2": []}, "unsure": true}
+{"script": "x=.b; mark \"${x[@]:1}\"", "ran": {"bash, bash 3.2, zsh": ["b"]}}
+{"script": "x=mark; ${x} 1", "ran": {"bash, bash 3.2, zsh": ["1"]}}
+{"script": "x=b; y=x; mark ${!y}", "ran": {"bash, bash 3.2": ["b"], "zsh": []}}
+{"script": "read x y <<< 'a b  c '; mark \"$x-$y-\"", "ran": {"bash, bash 3.2, zsh": ["a-b  c-"]}}
+{"script": "read x y <<< 'a sh '; mark \"$y\"", "ran": {"bash, bash 3.2, zsh": ["sh"]}}
+{"script": "read x <<< '  a  b  '; mark \"$x\"", "ran": {"bash, bash 3.2, zsh": ["a  b"]}}
+{"script": "read -r x <<< 'a\\b'; mark \"$x\"", "ran": {"bash, bash 3.2, zsh": ["a\\b"]}}
+{"script": "read -a x <<< 'a b c'; mark r${x[1]}", "ran": {"bash, bash 3.2": ["rb"], "zsh": ["r"]}}
+{"script": "read -a x <<< 'a b c'; mark r$x", "ran": {"bash, bash 3.2": ["ra"], "zsh": ["r"]}}
+{"script": "mapfile -t x <<< $'a\\nb'; mark r$x", "ran": {"bash": ["ra"], "bash 3.2, zsh": ["r"]}}
+{"script": "mapfile -t x <<< $'a\\nb'; mark \"${x[@]}\"", "ran": {"bash": ["a b"], "bash 3.2, zsh": [""]}}
+{"script": "printf -v x 'a%s' b; mark r$x", "ran": {"bash, bash 3.2, zsh": ["rab"]}}
+{"script": "printf -vx 'a%s' b; mark r$x", "ran": {"bash, bash 3.2": ["rab"], "zsh": ["r"]}}
+{"script": "declare x=a; mark r$x", "ran": {"bash, bash 3.2, zsh": ["ra"]}}
+{"script": "typeset x=a; mark r$x", "ran": {"bash, bash 3.2, zsh": ["ra"]}}
+{"script": "x=a y=$x; mark $y", "ran": {"bash, bash 3.2, zsh": ["a"]}}
+{"script": "x=a; x=b mark $x", "ran": {"bash, bash 3.2, zsh": ["a"]}}
+{"script": "declare -u x=ab; mark $x", "ran": {"bash, zsh": ["AB"], "bash 3.2": [""]}, "unsure": true}
+{"script": "x[0]=a; mark r$x", "ran": {"dash, busybox": ["r"], "mksh, ksh": ["ra"]}, "in": "sh"}
+{"script": "x[1]=a; mark r$x", "ran": {"dash, mksh, ksh, busybox": ["r"]}, "in": "sh"}
+{"script": "x+=a; mark r$x", "ran": {"dash, busybox": ["r"], "mksh, ksh": ["ra"]}, "in": "sh", "unsure": true}
+{"script": "declare x=a; mark r$x", "ran": {"dash, mksh, ksh, busybox": ["r"]}, "in": "sh"}
+{"script": "typeset x=a; mark r$x", "ran": {"dash, busybox": ["r"], "mksh, ksh": ["ra"]}, "in": "sh"}
+{"script": "printf -v x %s a; mark r$x", "ran": {"dash, mksh, busybox": ["r"], "ksh": ["ra"]}, "in": "sh"}
+{"script": "mapfile x <<A; mark r$x", "ran": {"dash, ksh, busybox": ["r"], "mksh": []}, "in": "sh"}
+{"script": "x=ab; mark ${!x}", "ran": {"dash, busybox": [], "mksh, ksh": ["x"]}, "in": "sh"}
+{"script": "if false; then x=ab; fi; mark ${!x}", "ran": {"dash, busybox": [], "mksh, ksh": ["x"]}, "in": "sh"}
+{"script": "set -- abcd; mark ${@:2}", "ran": {"dash, mksh": [], "ksh": [""], "busybox": ["cd"]}, "in": "sh"}
+{"script": "set -- ab cd; mark ${*:3}", "ran": {"dash, mksh": [], "ksh": [""], "busybox": ["cd"]}, "in": "sh"}
+{"script": "x=a eval 'mark $x'; mark r$x", "ran": {"dash, mksh, ksh, busybox": ["a", "ra"]}, "in": "sh"}
+{"script": "unset x; mark r${x-b}", "ran": {"dash, mksh, ksh, busybox": ["rb"]}, "in": "sh"}
+{"script": "set a b; mark r$@s", "ran": {"dash, mksh, ksh, busybox": ["ra bs"]}, "in": "sh"}
+{"script": "IFS=,; x='a,b c'; mark $x", "ran": {"dash, mksh, ksh, busybox": ["a b c"]}, "in": "sh"}
