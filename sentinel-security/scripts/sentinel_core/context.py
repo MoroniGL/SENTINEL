@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
+import json
 import os
 import re
 from urllib.parse import unquote
 
 from . import chat, detect, places, project, seen
-from .common import Pattern, clean, digest, is_within
+from .common import Pattern, clean, digest, is_within, read_bytes
 from .policy import match_host
 from .programs import PYTHONS
 from .shell import HOLE, Arg, Reader, told
@@ -77,7 +78,8 @@ class Context:
         self.cwd = os.path.normpath(cwd) if cwd else self.project
         self.scratch = ([os.path.normpath(scratch)] if scratch else []) + places.TEMP_DIRS
         skill = os.path.dirname(policy.script_dir)
-        self.guard = [skill] + [os.path.normpath(p) for p in extra_protected if p]
+        self.plugin = [os.path.normpath(p) for p in extra_protected if p]
+        self.guard = [skill] + self.plugin
         homes = places.both_forms(policy.home)               # it may be a link into a folder where somebody keeps their settings
         self.state = list(dict.fromkeys([policy.state, *homes, os.path.join(self.root, ".sentinel"), os.path.join(self.project, ".sentinel")]))
         self.private = [os.path.join(home, name) for home in homes for name in ("local", "projects")]        # not even for reading
@@ -86,6 +88,20 @@ class Context:
         self.allows = {r["key"] for r in learned.active("allow") if r["scope"] in (policy.scope, "all")}
         self.unchecked = bool(session.get("_missed"))        # the session has met something that nobody could check
         self.known = {}                                      # answers of familiar(): it may have to search the project
+        self.brought = None                                  # see companions()
+
+    def companions(self):
+        """The programs that a plugin brings along with SENTINEL for the agent to run, from the list in its .claude-plugin/companions.json. The
+        agent may start these and change none of them, nor the list: all of it lies in the plugin. SENTINEL's own are never among them."""
+        if self.brought is None:
+            self.brought = set()
+            for folder in self.plugin:
+                with contextlib.suppress(ValueError, KeyError, TypeError):
+                    names = json.loads(read_bytes(os.path.join(folder, ".claude-plugin", "companions.json"), 20_000) or b"{}")["programs"]
+                    for path in [os.path.realpath(os.path.join(folder, name)) for name in names if isinstance(name, str) and "\0" not in name]:
+                        if is_within(path, os.path.realpath(folder)) and not places.same_place(path, self.guard[:1] + self.state) and os.path.isfile(path):
+                            self.brought.add(path)
+        return self.brought
 
     def named_at(self, key, to=""):
         """When the person asked for this host, address, page or package (see chat); 0 when they did not. `to`: for more than to
@@ -222,17 +238,22 @@ def own_call(run, cli, cwds):
     """The words after sentinel.py when a run starts exactly this installation's own
     program, plainly; None otherwise. The rules make an exception for these calls, so
     anything looser would let another program pose as SENTINEL and skip the rules."""
-    args = list(run.args)
-    path = run.path
-    if run.name == "python":
-        while args and args[0].text in ("-I", "-E", "-s", "-B", "-u", "-P"):
-            args.pop(0)
-        if not args or not PLAIN_PYTHON.fullmatch(path) or not written_out(args[0]):
-            return None
-        path = args.pop(0).text
-    if run.dynamic or os.path.basename(path) != "sentinel.py":
+    program, words = plainly(run)
+    if program is None or os.path.basename(program.text) != "sentinel.py":
         return None
-    return args if any(places.ends(os.path.join(c or "/", path)) == [cli] for c in cwds) else None
+    return words if any(places.ends(os.path.join(c or "/", program.text)) == [cli] for c in cwds) else None
+
+
+def plainly(run):
+    """(the word that names it, the words behind that) when a run starts one file, by itself or with Python, and says so in plain words."""
+    args = list(run.args)
+    if run.dynamic or run.name != "python":
+        return (None if run.dynamic else Arg(run.path)), args
+    while args and args[0].text in ("-I", "-E", "-s", "-B", "-u", "-P"):
+        args.pop(0)
+    if not args or not PLAIN_PYTHON.fullmatch(run.path) or not written_out(args[0]):
+        return None, args
+    return args[0], args[1:]
 
 
 def started(run, cli, cwds):

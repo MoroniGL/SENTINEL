@@ -286,6 +286,20 @@ let you pass copies on, so do not commit that copy to a repository that others c
 read. In a team, everybody installs it for themselves. `.sentinel/` holds only your
 rules and lessons and can be shared.
 
+**SENTINEL inside a larger plugin.** All of the plugin's folder is protected then, not
+only SENTINEL's part of it. Programs in it that the agent is there to run are listed in
+its `.claude-plugin/companions.json`, by whoever makes the plugin:
+
+```json
+{"programs": ["skills/live-defense/scripts/respond.py"]}
+```
+
+The agent may start these with `python3 PATH …`, without variables in front, and
+change neither them nor the list. The name of the program stands in the command, and no
+script may start one, so a hook of the plugin can find such calls and ask about them.
+What they are told and where their output goes is checked like that of any other
+program; what they do then is up to them.
+
 **Trusting a folder is a decision about code.** When Claude Code asks whether you
 trust a folder, a yes lets that folder's `.claude/settings.json` start programs,
 switch off all hooks with `disableAllHooks`, and set variables such as `PATH` that

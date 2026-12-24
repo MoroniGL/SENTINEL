@@ -8,7 +8,7 @@ import re
 
 from . import chat, containers, detect, places, seen
 from .common import Pattern, clean, digest
-from .context import gateways, matches, nice_path, others_call, own_call, read_plainly, source_name, started, written_out
+from .context import gateways, matches, nice_path, others_call, own_call, plainly, read_plainly, source_name, started, written_out
 from .files import NAMES_ONLY, Files, chooses, edits, from_bucket, given_names, jq_program, new_keys, no_files, opens, pattern_first, searched
 from .network import BY_NAME, EDITORS
 from .outline import plain_name
@@ -403,7 +403,7 @@ class Commands(Files, System):
             for target in run.writes:
                 self.write_target(target, reader)
             return
-        self.guard_mentions(run, prog)
+        self.guard_mentions(run, prog, None if depth else self.companion(run, reader))
         self.secret_mentions(run, prog, reader)
         self.listed(run, reader)
         self.runs_code(run, prog, files, depth, reader)
@@ -472,8 +472,18 @@ class Commands(Files, System):
                         for cwd in reader.cwds:
                             yield a, self.absolute(piece, cwd or NOWHERE)
 
-    def guard_mentions(self, run, prog):
-        """Any command that names SENTINEL's own files, unless it only reads them."""
+    def companion(self, run, reader):
+        """The word that names a program which the plugin brings along for the agent, when this run starts it plainly. The plugin may have a
+        hook of its own that asks about such calls. It finds them by that name, so the name stands in the command, and no script starts one."""
+        loads = run.env or any(name.startswith("PYTHON") for name in reader.env)          # PYTHONPATH=… puts other code into it
+        program = plainly(run)[0] if self.ctx.plugin and run.name == "python" and not loads else None
+        if program is None or not self.ctx.companions():
+            return None
+        leads_to = {p for c in run.cwds or reader.cwds for p in places.ends(os.path.join(c or NOWHERE, program.text))}
+        return program if leads_to <= self.ctx.companions() and all(os.path.basename(p) in (self.command or "") for p in leads_to) else None
+
+    def guard_mentions(self, run, prog, companion=None):
+        """Any command that names SENTINEL's own files, unless it only reads them, or starts this companion of it."""
         words = positional(run.args, "Cc") if prog == "git" else []
         harmless = prog in READERS or prog in NAMES_ONLY - {"touch", "mkdir", "chmod", "chown", "rmdir"} or (
             bool(words) and words[0].text in GIT_READS)
@@ -483,9 +493,11 @@ class Commands(Files, System):
             args = args[:next((n for n, a in enumerate(args) if a.text.startswith(("-", "(", "!"))), len(args))]
         marks, spared = {".sentinel"} | {places.folded(os.path.basename(g)) for g in self.ctx.guard}, no_files(run)
         inside = [f for f in folders if f and self.is_guard(f)]          # after cd .sentinel, policy.toml is enough to name it
-        for a in [a for a in args if id(a) not in spared] + run.reads + run.others + run.writes:
+        kind, given = told(prog, run.args) if prog in INTERPRETERS else ("file", [Arg(run.path)] if "/" in run.path else [])
+        starts = given[:1] if kind == "file" and given and given[0] is not companion else []          # whatever a link to it is called
+        for a in [a for a in args if id(a) not in spared and a is not companion] + run.reads + run.others + run.writes + starts:
             text = places.folded(" ".join(a.texts))
-            named = a.glob or any(m in text for m in marks)
+            named = a.glob or any(a is s for s in starts) or any(m in text for m in marks)
             for t in a.texts if named or inside else []:
                 for piece in {t} | set(re.split(r"[=@:,]", t)):
                     for cwd in folders if named else inside:

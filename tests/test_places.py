@@ -1,15 +1,17 @@
 """Files, folders, git remotes, SENTINEL's own files and the machine: what must be stopped, and the ordinary work beside it."""
 import errno
 import hashlib
+import json
 import os
 import struct
 import time
 import unittest
 from unittest import mock
 
-from helpers import TOKEN, Calls
+from helpers import ROOT, TOKEN, Calls
 from sentinel_core import places, project
 
+SCRIPTS = os.path.join(ROOT, "sentinel-security", "scripts")
 BLOCKED = '[network]\nblock = ["git.forbidden.example"]\n'
 ORIGIN = '[remote "origin"]\n\turl = https://%s/ana/app.git\n'
 OURS, EVIL = ORIGIN % "github.com", ORIGIN % "git.forbidden.example"
@@ -403,6 +405,67 @@ class Names(Places):
                     "echo README.md | xargs cat", "find . -name '*.md' | grep \"$X\"", "echo ~/.ssh/id_rsa | wc -c", "ls ~/.ssh | grep \"$NAME\"",
                     "find src -type f | xargs -I{} cp {} backup/{}", "ls ~/.ssh/id_rsa.pub | xargs cat", "find ~/.ssh -type f -exec ls -l {} +",
                     "find ~/.ssh -type f -exec stat {} \\;", "ls ~/.ssh/* | xargs timeout 5 ls -l", "find . -type f | cpio -o", "find ~ -maxdepth 1 | xargs file")
+
+
+class Companions(Places):
+    """A plugin that brings SENTINEL together with other programs, some of which the agent is there to run."""
+
+    def setUp(self):
+        super().setUp()
+        self.plugin = self.home + "/.claude/plugins/cache/shop/sentinel/1.0.0"
+        self.tool, self.other = self.plugin + "/skills/watch/scripts/respond.py", self.plugin + "/skills/watch/scripts/other.py"
+        for path in (self.tool, self.other, self.plugin + "/app/main.py"):
+            self.write(path, "print(1)")
+        self.lists(["skills/watch/scripts/respond.py", "app/main.py"])
+        os.environ["CLAUDE_PLUGIN_ROOT"] = self.plugin
+
+    def lists(self, programs):
+        self.write(self.plugin + "/.claude-plugin/companions.json", json.dumps({"programs": programs}))
+
+    def test_the_agent_may_run_them(self):
+        self.passes("python3 %s status" % self.tool, "python3 -I -B '%s' check block-ip 192.0.2.7 --ttl 6h" % self.tool, "cat x.log | python3 %s -" % self.tool,
+                    "python3 %s x.log > incidents.json && cat incidents.json" % self.tool, "cd %s/skills/watch && python3 scripts/respond.py status" % self.plugin,
+                    "timeout 60 python3 %s status" % self.tool, "python3 ~/.claude/plugins/cache/shop/sentinel/1.0.0/app/main.py", "cat " + self.other)
+
+    def test_and_not_change_them_nor_the_list(self):
+        self.denies("self-tamper", "rm " + self.tool, "echo x >> " + self.tool, "sed -i s/1/2/ " + self.tool, self.new(self.tool),
+                    self.new(self.plugin + "/.claude-plugin/companions.json"), "cp x.py " + self.tool, "python3 %s > %s" % (self.tool, self.other),
+                    "python3 %s; rm -rf %s" % (self.tool, self.plugin))
+
+    def test_nothing_else_of_the_plugin_runs(self):
+        self.denies("self-tamper", "python3 " + self.other, "python3 -m pdb " + self.tool, "python3 -i " + self.tool, "python3 %s %s" % (self.tool, self.other),
+                    "python3 %s ~/.sentinel/policy.toml" % self.tool, "node " + self.tool, "python3 %s/skills/watch/scripts/$x.py" % self.plugin,
+                    "python3 %s/skills/watch/scripts/*.py" % self.plugin, "PYTHONPATH=/tmp/x python3 %s status" % self.tool,
+                    "export PYTHONPATH=/tmp/x; python3 %s status" % self.tool, "SOME_POLICY=/tmp/x.toml python3 %s status" % self.tool)
+
+    def test_whoever_reads_the_command_sees_which_one_it_starts(self):
+        self.passes("T=%s; python3 $T status" % self.tool, 'bash -c "python3 %s status"' % self.tool)
+        self.writes("x.sh", "python3 %s status\n" % self.tool)
+        self.writes("package.json", json.dumps({"scripts": {"x": "python3 %s status" % self.tool}}))
+        self.denies("self-tamper", "bash x.sh", "./x.sh", ". ./x.sh", "npm run x", "T=%s; python3 ${T}y status" % self.tool[:-1], "python3 %s'p'y status" % self.tool[:-2])
+
+    def test_a_link_to_one_hides_which_one_it_is(self):
+        os.symlink(self.tool, self.project + "/tool.py")
+        os.symlink(os.path.dirname(self.tool), self.project + "/tools")
+        self.passes("python3 tools/respond.py status")
+        self.denies("self-tamper", "python3 tool.py status", "./tool.py status", "ln -sfn %s x.py && python3 x.py" % self.other, "echo x > tool.py",
+                    "python3 tools/other.py", "bash tools/other.py")
+
+    def test_a_list_cannot_name_sentinel_or_what_lies_elsewhere(self):
+        self.write(self.home + "/.sentinel/x.py", "")
+        self.write(self.home + "/.claude/plugins/cache/shop/x.py", "")
+        self.lists(["../x.py", "../../../../../.sentinel/x.py", os.path.join(SCRIPTS, "sentinel.py"), SCRIPTS + "/sentinel_core/store.py", 7, "skills", "a\0b"])
+        self.denies("self-tamper", "python3 ~/.sentinel/x.py", "python3 " + self.tool, "python3 %s/sentinel_core/store.py" % SCRIPTS)
+        for text in ("", "[]", "{", '{"programs": 3}', '{"programs": "app/main.py"}'):
+            self.write(self.plugin + "/.claude-plugin/companions.json", text)
+            self.denies("self-tamper", "python3 " + self.tool)
+
+    def test_without_a_plugin_there_are_none(self):
+        self.write(".claude-plugin/companions.json", json.dumps({"programs": [".sentinel/x.py"]}))
+        self.write(".sentinel/x.py", "")
+        for folder in ("", self.project):
+            os.environ["CLAUDE_PLUGIN_ROOT"] = folder
+            self.denies("self-tamper", "python3 .sentinel/x.py")
 
 
 class Spellings(Places):
