@@ -300,6 +300,12 @@ script may start one, so a hook of the plugin can find such calls and ask about 
 What they are told and where their output goes is checked like that of any other
 program; what they do then is up to them.
 
+When two hooks ask about one call, Claude Code shows the person one of the two
+questions, and a yes counts for both. A hook of the plugin that asks as well can find
+out first what SENTINEL will answer: `foreseen(payload)` in `sentinel_core/beside.py`
+takes what Claude Code gave the hook, returns "pass", "ask" or "deny", and changes
+nothing.
+
 **Trusting a folder is a decision about code.** When Claude Code asks whether you
 trust a folder, a yes lets that folder's `.claude/settings.json` start programs,
 switch off all hooks with `disableAllHooks`, and set variables such as `PATH` that

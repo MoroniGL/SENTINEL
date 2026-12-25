@@ -39,6 +39,7 @@ Modules
   corpus    recorded attacks and ordinary work, replayed against the rules
  the outside
   hook      the Claude Code side: events in, answers out
+  beside    for a program that comes in the same plugin: what this gateway makes of a call
   control   the commands that change the rules, and who may give them
   cli       what a person (or the agent, with a person's yes) runs
   settings  Claude Code's settings: is the gateway connected, and does it stay so

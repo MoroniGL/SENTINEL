@@ -167,6 +167,14 @@ def long_texts(text):
     return "".join(kept) + text[last:]
 
 
+def prepared(text):
+    """The code with the usual names for what starts a program, whatever names it gives to them."""
+    renamed = {m.group(2) or m.group(3): m.group(1) or m.group(4) for m in RENAMED.finditer(text)}
+    if renamed:
+        text = CALL.sub(lambda m: renamed.get(m.group(1), m.group(1)) + "(", text)
+    return re.sub(r"\.(?=exec\b)", " ", text) if STARTERS.search(text) else text          # else `x.exec("…")` is a pattern at work
+
+
 def at_its_place(text, path):
     """Code in which a file finds its own folder, with that folder written out: Path(__file__).resolve().parent, join(__dirname, "..")."""
     def above(m):
@@ -193,11 +201,7 @@ class Inline(Sending):
         text = at_its_place(text, file) if file else text
         if language in VI or language.startswith("lua"):
             text = VIM_HOME.sub('"~"', long_texts(text))
-        renamed = {m.group(2) or m.group(3): m.group(1) or m.group(4) for m in RENAMED.finditer(text)}
-        if renamed:
-            text = CALL.sub(lambda m: renamed.get(m.group(1), m.group(1)) + "(", text)
-        if STARTERS.search(text):                    # then `x.exec("…")` starts a program; otherwise it is a pattern at work
-            text = re.sub(r"\.(?=exec\b)", " ", text)
+        text = prepared(text)
         flow = Flow(text)
         self.names_files(flow, language)
         self.makes_links(flow, language)
