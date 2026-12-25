@@ -8,7 +8,7 @@ import os
 import re
 from urllib.parse import unquote
 
-from . import chat, detect, places, project, seen
+from . import chat, detect, places, project, records, seen
 from .common import Pattern, clean, digest, is_within, read_bytes
 from .policy import match_host
 from .programs import PYTHONS
@@ -84,7 +84,10 @@ class Context:
         self.state = list(dict.fromkeys([policy.state, *homes, os.path.join(self.root, ".sentinel"), os.path.join(self.project, ".sentinel")]))
         self.private = [os.path.join(home, name) for home in homes for name in ("local", "projects")]        # not even for reading
         self.cli = os.path.join(policy.script_dir, "sentinel.py")
-        self.blocks = {r["key"]: r for r in learned.active("block")}
+        self.blocks = {}
+        for r in learned.active("block"):
+            if records.covers(r, policy):
+                self.blocks[r["key"]] = records.stronger(self.blocks[r["key"]], r) if r["key"] in self.blocks else r
         self.allows = {r["key"] for r in learned.active("allow") if r["scope"] in (policy.scope, "all")}
         self.unchecked = bool(session.get("_missed"))        # the session has met something that nobody could check
         self.known = {}                                      # answers of familiar(): it may have to search the project

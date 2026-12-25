@@ -68,7 +68,7 @@ def replay(case, policy, learned):
 def breaks_normal_work(record, policy):
     """Name of an ordinary call or text that a new rule would get in the way of; None when there is none."""
     rp, before, after = ReplayPolicy(policy), Learned(None), Learned(None)
-    after.records[record["id"]] = record
+    after.records[record["id"]] = {k: v for k, v in record.items() if k != "scope"}        # the project of the replay is a made-up one
     if record["t"] in ("wording", "watch"):
         for text in load("texts.jsonl"):
             found = None if text["attack"] else seen.note_output(blank_session(), text["text"], None, after, rp)

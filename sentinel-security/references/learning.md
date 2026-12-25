@@ -176,7 +176,9 @@ person is told what that is; later changes wait for `sentinel.py accept`.
 
 Installed for the user, what was learned lies in `~/.sentinel/learned.jsonl` and
 blocks in all of your projects; notes, problems and allowances still belong to the
-project they came from.
+project they came from. A block can be limited to one project as well (`scope`):
+a program that adds what attacks on a site teach does that, because whoever attacks
+one site must not decide what the agent may use elsewhere.
 
 ## Commands
 

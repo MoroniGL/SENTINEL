@@ -286,7 +286,7 @@ def rules(s, rest):
     now, shown = utcnow(), 0
     for kind in ("block", "watch", "wording", "problem", "note", "allow"):
         for r in sorted(s.learned.active(kind), key=lambda r: r.get("at", "")):
-            if r["t"] in ("allow", "note", "problem") and r["scope"] not in (s.store.scope, "all"):
+            if r["t"] in ("allow", "note", "problem") and r["scope"] not in (s.store.scope, "all") or kind == "block" and not records.covers(r, s.policy):
                 continue
             shown += 1
             more = [("needed again %s" % learn.many(r["hits"], "time")) if r.get("hits") else "",

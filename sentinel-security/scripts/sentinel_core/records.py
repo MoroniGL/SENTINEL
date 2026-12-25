@@ -85,8 +85,20 @@ def identity(r):
     """The id of a record, made from what it is about."""
     if r["t"] == "proposal":
         return "P-" + identity(r["make"])[2:]
-    about = {"allow": ("scope", "key"), "note": ("scope", "when", "do"), "problem": ("scope", "prog", "what")}.get(r["t"], ("key",))
+    about = {"allow": ("scope", "key"), "note": ("scope", "when", "do"), "problem": ("scope", "prog", "what")}.get(
+        r["t"], ("key",) if r.get("scope") in (None, "all") else ("key", "scope"))
     return LETTERS[r["t"]] + "-" + digest([r["t"]] + [r.get(k) for k in about], 12)
+
+
+def everywhere(r):
+    """The id that a restriction for one project has when it is for all of them; of any other record its own."""
+    return identity({k: v for k, v in r.items() if k != "scope"}) if r["t"] in RESTRICTS else r["id"]
+
+
+def covers(r, policy):
+    """Does a restriction count in this project? Most count in all; one may be for a single project. In a file that came with a project's
+    own files, that project is meant."""
+    return r.get("scope") in (None, "all", policy.scope, digest(policy.root, 8)) or r.get("scope") == "project" and r["id"][0] == "F"
 
 
 def _date(value):
@@ -273,6 +285,8 @@ def describe(r):
     """What a record does, in one line, for people."""
     noun, _, value = str(r.get("key", "")).partition(":")
     value, everywhere = clean(value, 400), ", in every project" if r.get("scope") == "all" else ""         # all of it: people decide on this text
+    if r["t"] in RESTRICTS and r.get("scope") not in (None, "all"):
+        return describe(dict(r, scope=None)) + ", in one project only"
     if r["t"] == "block":
         if noun == "run":
             return "ask before one exact command that an attack quoted (kept as a hash)"

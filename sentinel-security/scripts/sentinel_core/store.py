@@ -390,9 +390,12 @@ class Learned:
         return self.kept.get(rid) or self.records.get(rid) or self.others.get(rid)
 
     def dismissed(self, r):
-        """A person's no to this record, if there is one that counts."""
-        no = self.records.get("D-" + r["id"][2:])
-        return no if no and (not records.loosens(no) or records.mark(no) in self.accepted) else None
+        """A person's no to this record, if there is one that counts. A no to a restriction for all projects covers one for a single project."""
+        for rid in dict.fromkeys((r["id"], records.everywhere(r))):
+            no = self.records.get("D-" + rid[2:])
+            if no and (not records.loosens(no) or records.mark(no) in self.accepted):
+                return no
+        return None
 
     def holds(self, r, now=None):
         """Does it count now? Not after it ended, not when it loosens something and nobody here said yes to
